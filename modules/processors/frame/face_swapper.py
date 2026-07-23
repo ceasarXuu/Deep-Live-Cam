@@ -903,7 +903,7 @@ def process_frame_v2(temp_frame: Frame, temp_frame_path: str = "") -> Frame:
 
 def process_frames(
     source_path: str, temp_frame_paths: List[str], progress: Any = None
-) -> None:
+) -> bool:
     """
     Processes a list of frame paths (typically for video).
     Optimized with better memory management and caching.
