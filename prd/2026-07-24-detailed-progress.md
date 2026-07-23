@@ -167,7 +167,8 @@
 | 模型下载字节进度与原子提交 | Passed | `tests/test_download_progress.py` |
 | CoreML 不可测准备阶段 | Passed | `tests/test_progress.py`、真实 CoreML 图片/预览冒烟 |
 | 后台文件与预览处理 | Passed | `tests/test_ui_status.py`、真实预览 14.20 秒 |
-| 安全取消与临时文件清理 | Passed | 真实视频在第 2 帧取消；`tests/test_temp_cleanup.py` |
+| 安全取消与临时文件清理 | Passed | 真实视频在第 2 帧取消；`tests/test_temp_cleanup.py`、`tests/test_progress_asset_lifecycle.py` |
 | 失败、重试、旧任务隔离 | Passed | `tests/test_progress_ui.py`、`tests/test_ui_status.py` |
 | 实时启动与运行指标 | Production path passed; device smoke blocked | `tests/test_live_progress.py`；本机 OpenCV 报告未授权/无可用设备 |
 | 错误接口边界 | Passed | 显式 `False` 使用现有状态，异常保留原类型与消息 |
+| 对抗性阻断封闭 | Passed | 六轮审查；最终 38/38 定向、102/102 全量通过 |
