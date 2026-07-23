@@ -26,15 +26,28 @@ except ImportError:
 import modules.globals
 import modules.metadata
 import modules.ui as ui
+from modules.file_task import FileTaskContext
 from modules.progress import (
     CancellationToken,
-    ProgressPlan,
     ProgressStage,
     ProgressTracker,
-    TaskCancelled,
 )
 from modules.processors.frame.core import get_frame_processors_modules, process_video_in_memory
-from modules.utilities import has_image_extension, is_image, is_video, detect_fps, create_video, extract_frames, get_temp_frame_paths, restore_audio, create_temp, move_temp, clean_temp, normalize_output_path
+from modules.utilities import (
+    clean_temp,
+    commit_staged_output,
+    create_temp,
+    create_video,
+    detect_fps,
+    extract_frames,
+    get_temp_frame_paths,
+    has_image_extension,
+    is_image,
+    is_video,
+    move_temp,
+    normalize_output_path,
+    restore_audio,
+)
 
 if HAS_TORCH and 'ROCMExecutionProvider' in modules.globals.execution_providers:
     del torch
@@ -237,33 +250,21 @@ def start(
     progress_tracker: ProgressTracker | None = None,
     cancel_token: CancellationToken | None = None,
 ) -> None:
-    enhancer_enabled = any(
-        name.startswith("face_enhancer")
-        for name in modules.globals.frame_processors
+    context = FileTaskContext.create(
+        target_path=modules.globals.target_path,
+        output_path=modules.globals.output_path,
+        frame_processors=modules.globals.frame_processors,
+        audio_enabled=modules.globals.keep_audio,
+        tracker=progress_tracker,
+        cancel_token=cancel_token,
     )
-    if progress_tracker is None:
-        if has_image_extension(modules.globals.target_path or ""):
-            plan = ProgressPlan.image(enhancer_enabled=enhancer_enabled)
-        else:
-            plan = ProgressPlan.video(
-                enhancer_enabled=enhancer_enabled,
-                audio_enabled=modules.globals.keep_audio,
-            )
-        progress_tracker = ProgressTracker(plan)
-    cancel_token = cancel_token or CancellationToken()
-
-    try:
-        _start_processing(progress_tracker, cancel_token)
-    except TaskCancelled:
-        progress_tracker.cancelled("处理已安全取消")
-    except Exception as error:
-        progress_tracker.failed(error)
-        raise
+    context.execute(_start_processing)
 
 
 def _start_processing(
     progress_tracker: ProgressTracker,
     cancel_token: CancellationToken,
+    staged_output_path: str,
 ) -> None:
     """Start processing with performance monitoring."""
     import time
@@ -287,7 +288,10 @@ def _start_processing(
         if modules.globals.nsfw_filter and ui.check_and_ignore_nsfw(modules.globals.target_path, destroy):
             return
         try:
-            shutil.copy2(modules.globals.target_path, modules.globals.output_path)
+            shutil.copy2(
+                modules.globals.target_path,
+                staged_output_path,
+            )
         except Exception as e:
             print("Error copying file:", str(e))
         for frame_processor in get_frame_processors_modules(modules.globals.frame_processors):
@@ -302,7 +306,11 @@ def _start_processing(
             )
             cancel_token.raise_if_cancelled()
             update_status('Progressing...', frame_processor.NAME)
-            frame_processor.process_image(modules.globals.source_path, modules.globals.output_path, modules.globals.output_path)
+            frame_processor.process_image(
+                modules.globals.source_path,
+                staged_output_path,
+                staged_output_path,
+            )
             cancel_token.raise_if_cancelled()
             progress_tracker.complete_stage(
                 f"{frame_processor.NAME} 已完成"
@@ -312,8 +320,13 @@ def _start_processing(
             ProgressStage.VERIFY,
             message="校验图片输出",
         )
-        if is_image(modules.globals.output_path):
+        if is_image(staged_output_path):
             elapsed = time.time() - start_time
+            cancel_token.raise_if_cancelled()
+            commit_staged_output(
+                staged_output_path,
+                modules.globals.output_path,
+            )
             update_status(f'Processing to image succeed! (Time: {elapsed:.2f}s)')
             progress_tracker.complete_stage("图片输出校验通过")
             progress_tracker.succeeded(
@@ -434,20 +447,23 @@ def _start_processing(
             update_status('Restoring audio...')
         else:
             update_status('Restoring audio might cause issues as fps are not kept...')
-        restore_audio(modules.globals.target_path, modules.globals.output_path)
+        restore_audio(modules.globals.target_path, staged_output_path)
         progress_tracker.complete_stage("音频处理完成")
     else:
-        move_temp(modules.globals.target_path, modules.globals.output_path)
-    
-    # clean and validate
-    clean_temp(modules.globals.target_path)
+        move_temp(modules.globals.target_path, staged_output_path)
     
     total_time = time.time() - start_time
     progress_tracker.start_stage(
         ProgressStage.VERIFY,
         message="校验视频输出",
     )
-    if is_video(modules.globals.target_path) and modules.globals.output_path and os.path.isfile(modules.globals.output_path):
+    if is_video(staged_output_path):
+        cancel_token.raise_if_cancelled()
+        commit_staged_output(
+            staged_output_path,
+            modules.globals.output_path,
+        )
+        clean_temp(modules.globals.target_path)
         update_status(f'Video processing succeeded! Total time: {total_time:.2f}s')
         progress_tracker.complete_stage("视频输出校验通过")
         progress_tracker.succeeded(

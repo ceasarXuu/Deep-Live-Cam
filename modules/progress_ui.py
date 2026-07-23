@@ -233,6 +233,7 @@ class ProgressPanel(QFrame):
         succeeded = (
             snapshot.state is TaskState.SUCCEEDED
             and bool(snapshot.output_path)
+            and os.path.isfile(snapshot.output_path)
         )
         self.open_file_button.setVisible(succeeded)
         self.open_directory_button.setVisible(succeeded)

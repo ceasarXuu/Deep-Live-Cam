@@ -1,3 +1,4 @@
+import tempfile
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -167,6 +168,17 @@ class StartProcessingTests(unittest.TestCase):
         worker.progress_tracker.cancelling.assert_called_once_with(
             "等待当前步骤安全停止"
         )
+
+    def test_open_output_uses_local_file_url(self):
+        from modules import ui
+
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as output:
+            with patch.object(ui.QDesktopServices, "openUrl") as open_url:
+                ui.MainWindow._open_output_path(output.name)
+
+            opened = open_url.call_args.args[0]
+        self.assertTrue(opened.isLocalFile())
+        self.assertEqual(opened.toLocalFile(), output.name)
 
     def test_finished_processing_reenables_start(self):
         from modules import ui

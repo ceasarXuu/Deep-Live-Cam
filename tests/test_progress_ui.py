@@ -1,4 +1,5 @@
 import os
+import tempfile
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -94,22 +95,35 @@ class ProgressPanelTests(unittest.TestCase):
         self.assertIn("取消", self.panel.cancel_button.text())
 
     def test_success_card_exposes_output_actions(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as output:
+            snapshot = ProgressSnapshot(
+                task_id="task-1",
+                state=TaskState.SUCCEEDED,
+                stage=ProgressStage.VERIFY,
+                stage_fraction=1.0,
+                overall_fraction=1.0,
+                elapsed_seconds=12.5,
+                output_path=output.name,
+            )
+
+            self.panel.render(snapshot)
+
+            self.assertFalse(self.panel.open_file_button.isHidden())
+            self.assertFalse(self.panel.open_directory_button.isHidden())
+            self.assertTrue(self.panel.open_file_button.isEnabled())
+            self.assertFalse(self.panel.cancel_button.isEnabled())
+
+    def test_success_card_hides_actions_for_missing_output(self):
         snapshot = ProgressSnapshot(
             task_id="task-1",
             state=TaskState.SUCCEEDED,
-            stage=ProgressStage.VERIFY,
-            stage_fraction=1.0,
-            overall_fraction=1.0,
-            elapsed_seconds=12.5,
-            output_path="/tmp/output.mp4",
+            output_path="/missing/output.mp4",
         )
 
         self.panel.render(snapshot)
 
-        self.assertFalse(self.panel.open_file_button.isHidden())
-        self.assertFalse(self.panel.open_directory_button.isHidden())
-        self.assertTrue(self.panel.open_file_button.isEnabled())
-        self.assertFalse(self.panel.cancel_button.isEnabled())
+        self.assertTrue(self.panel.open_file_button.isHidden())
+        self.assertTrue(self.panel.open_directory_button.isHidden())
 
     def test_failure_shows_original_exception_details_and_retry(self):
         snapshot = ProgressSnapshot(

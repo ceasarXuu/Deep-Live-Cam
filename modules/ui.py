@@ -30,9 +30,10 @@ from PySide6.QtCore import (
     QThread,
     QTimer,
     Qt,
+    QUrl,
     Signal,
 )
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QDesktopServices, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -547,6 +548,15 @@ class MainWindow(QMainWindow):
         self.progress_panel.cancelRequested.connect(
             self._on_cancel_requested
         )
+        self.progress_panel.retryRequested.connect(
+            self._begin_processing
+        )
+        self.progress_panel.openFileRequested.connect(
+            self._open_output_path
+        )
+        self.progress_panel.openDirectoryRequested.connect(
+            self._open_output_path
+        )
         layout.addWidget(self.progress_panel)
 
         # Status & footer
@@ -997,6 +1007,11 @@ class MainWindow(QMainWindow):
         if worker is None or not worker.cancel_token.request_cancel():
             return
         worker.progress_tracker.cancelling("等待当前步骤安全停止")
+
+    @staticmethod
+    def _open_output_path(path: str) -> None:
+        if os.path.exists(path):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def _on_start_failed(self, message: str) -> None:
         update_status(f"Processing failed: {message}")

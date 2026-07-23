@@ -228,6 +228,44 @@ def get_temp_output_path(target_path: str) -> str:
     return os.path.join(temp_directory_path, TEMP_FILE)
 
 
+def get_staged_output_path(output_path: str, task_id: str) -> str:
+    """Return a task-owned output path on the final file's filesystem."""
+    output_directory = os.path.dirname(output_path)
+    output_name = os.path.basename(output_path)
+    stem, suffix = os.path.splitext(output_name)
+    safe_task_id = "".join(
+        character
+        for character in task_id
+        if character.isalnum() or character in {"-", "_"}
+    )
+    return os.path.join(
+        output_directory,
+        f".{stem}.{safe_task_id}.partial{suffix}",
+    )
+
+
+def commit_staged_output(staged_path: str, output_path: str) -> None:
+    """Atomically replace the final output after staged output validation."""
+    if not os.path.isfile(staged_path):
+        raise FileNotFoundError(staged_path)
+    os.replace(staged_path, output_path)
+
+
+def cleanup_task_artifacts(target_path: str, staged_path: str) -> None:
+    """Remove only temporary files owned by the current processing task."""
+    if staged_path and os.path.isfile(staged_path):
+        os.remove(staged_path)
+    temp_directory_path = get_temp_directory_path(target_path)
+    parent_directory_path = os.path.dirname(temp_directory_path)
+    if os.path.isdir(temp_directory_path):
+        shutil.rmtree(temp_directory_path)
+    if (
+        os.path.isdir(parent_directory_path)
+        and not os.listdir(parent_directory_path)
+    ):
+        os.rmdir(parent_directory_path)
+
+
 def normalize_output_path(source_path: str, target_path: str, output_path: str) -> Any:
     if source_path and target_path:
         source_name, _ = os.path.splitext(os.path.basename(source_path))
@@ -247,9 +285,7 @@ def create_temp(target_path: str) -> None:
 def move_temp(target_path: str, output_path: str) -> None:
     temp_output_path = get_temp_output_path(target_path)
     if os.path.isfile(temp_output_path):
-        if os.path.isfile(output_path):
-            os.remove(output_path)
-        shutil.move(temp_output_path, output_path)
+        os.replace(temp_output_path, output_path)
 
 
 def clean_temp(target_path: str) -> None:
