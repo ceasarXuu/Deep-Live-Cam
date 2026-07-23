@@ -146,13 +146,31 @@ class ProgressPanelTests(unittest.TestCase):
             task_id="live-1",
             state=TaskState.LIVE,
             stage=ProgressStage.LIVE_RUNNING,
-            message="24.8 FPS · 40 ms · dropped 3",
+            fps=24.8,
+            frame_time_ms=40,
+            dropped_frames=3,
         )
 
         self.panel.render(snapshot)
 
         self.assertTrue(self.panel.progress_bar.isHidden())
-        self.assertIn("24.8 FPS", self.panel.stage_label.text())
+        self.assertIn("24.8 FPS", self.panel.metrics_label.text())
+        self.assertIn("40.0 ms", self.panel.metrics_label.text())
+        self.assertIn("丢帧 3", self.panel.metrics_label.text())
+
+    def test_limited_live_performance_sets_warning_property(self):
+        snapshot = ProgressSnapshot(
+            task_id="live-1",
+            state=TaskState.LIVE,
+            stage=ProgressStage.LIVE_RUNNING,
+            fps=8.0,
+            frame_time_ms=125,
+            performance_limited=True,
+        )
+
+        self.panel.render(snapshot)
+
+        self.assertTrue(self.panel.property("performanceLimited"))
 
 
 if __name__ == "__main__":

@@ -36,6 +36,7 @@ class ProgressStage(str, Enum):
     AUDIO = "audio"
     VERIFY = "verify"
     LIVE_START = "live_start"
+    FIRST_FRAME = "first_frame"
     LIVE_RUNNING = "live_running"
 
 
@@ -87,6 +88,10 @@ class ProgressSnapshot:
     error_type: Optional[str] = None
     error_message: Optional[str] = None
     output_path: Optional[str] = None
+    fps: Optional[float] = None
+    frame_time_ms: Optional[float] = None
+    dropped_frames: int = 0
+    performance_limited: bool = False
 
 
 class ProgressPlan:
@@ -128,6 +133,17 @@ class ProgressPlan:
             stages.append(StageSpec(ProgressStage.AUDIO, 0.03))
         stages.append(StageSpec(ProgressStage.VERIFY, 0.02))
         return cls(stages)
+
+    @classmethod
+    def live(cls) -> "ProgressPlan":
+        return cls(
+            [
+                StageSpec(ProgressStage.LIVE_START, 0.25),
+                StageSpec(ProgressStage.MODEL_PREPARE, 0.50),
+                StageSpec(ProgressStage.FIRST_FRAME, 0.25),
+                StageSpec(ProgressStage.LIVE_RUNNING, 0.01),
+            ]
+        )
 
     @property
     def stage_ids(self) -> tuple[ProgressStage, ...]:
@@ -308,6 +324,15 @@ class ProgressTracker:
             error_message=str(error),
         )
 
+    def failed_status(self, message: str) -> ProgressSnapshot:
+        return self._set_snapshot(
+            state=TaskState.FAILED,
+            units_per_second=None,
+            eta_seconds=None,
+            error_type=None,
+            error_message=message,
+        )
+
     def cancelling(self, message: str = "") -> ProgressSnapshot:
         return self._set_snapshot(
             state=TaskState.CANCELLING,
@@ -324,6 +349,44 @@ class ProgressTracker:
             eta_seconds=None,
             error_type=None,
             error_message=None,
+        )
+
+    def live(
+        self,
+        *,
+        fps: float,
+        frame_time_ms: float,
+        dropped_frames: int,
+        performance_limited: bool,
+    ) -> ProgressSnapshot:
+        return self._set_snapshot(
+            state=TaskState.LIVE,
+            stage=ProgressStage.LIVE_RUNNING,
+            stage_fraction=None,
+            units_per_second=None,
+            eta_seconds=None,
+            fps=max(0.0, fps),
+            frame_time_ms=max(0.0, frame_time_ms),
+            dropped_frames=max(0, dropped_frames),
+            performance_limited=performance_limited,
+            message="实时处理已启动",
+        )
+
+    def idle(self, message: str = "") -> ProgressSnapshot:
+        return self._set_snapshot(
+            state=TaskState.IDLE,
+            stage=None,
+            stage_fraction=None,
+            completed=None,
+            total=None,
+            unit="",
+            message=message,
+            units_per_second=None,
+            eta_seconds=None,
+            fps=None,
+            frame_time_ms=None,
+            dropped_frames=0,
+            performance_limited=False,
         )
 
     def _set_snapshot(self, **changes) -> ProgressSnapshot:

@@ -69,12 +69,14 @@ from modules.face_analyser import (
 )
 from modules.gettext import LanguageManager
 from modules.gpu_processing import gpu_cvt_color, gpu_flip, gpu_resize
+from modules.live_progress import LiveProgressReporter, LiveStartupWorker
 from modules.progress import (
     CancellationToken,
     ProgressPlan,
     ProgressSnapshot,
     ProgressTracker,
     TaskCancelled,
+    TaskState,
 )
 from modules.progress_ui import ProgressPanel
 from modules.processors.frame.core import get_frame_processors_modules
@@ -219,6 +221,10 @@ QScrollArea { border: none; background: transparent; }
 QFrame#card {
     background-color: #262626;
     border-radius: 10px;
+}
+QFrame#progressPanel[performanceLimited="true"] {
+    border: 1px solid #d99a3e;
+    border-radius: 8px;
 }
 """
 
@@ -374,6 +380,7 @@ class _UIBridge(QObject):
     """Single QObject that owns cross-thread signals."""
 
     statusChanged = Signal(str)
+    progressChanged = Signal(object)
 
 
 def _emit_status(text: str) -> None:
@@ -381,6 +388,11 @@ def _emit_status(text: str) -> None:
         print(text)
         return
     _BRIDGE.statusChanged.emit(text)
+
+
+def _emit_progress(snapshot: ProgressSnapshot) -> None:
+    if _BRIDGE is not None:
+        _BRIDGE.progressChanged.emit(snapshot)
 
 
 # ─── public API ──────────────────────────────────────────────────────────
@@ -515,6 +527,10 @@ class MainWindow(QMainWindow):
         self._destroy_cb = destroy_cb
         self._start_worker: Optional[_StartWorker] = None
         self._active_task_id: Optional[str] = None
+        self._live_start_worker: Optional[LiveStartupWorker] = None
+        self._live_progress: Optional[LiveProgressReporter] = None
+        self._last_task_kind = "file"
+        self._last_live_camera_index: Optional[int] = None
 
         self.setWindowTitle(
             f"{modules.metadata.name} {modules.metadata.version} {modules.metadata.edition}"
@@ -549,7 +565,7 @@ class MainWindow(QMainWindow):
             self._on_cancel_requested
         )
         self.progress_panel.retryRequested.connect(
-            self._begin_processing
+            self._on_retry_requested
         )
         self.progress_panel.openFileRequested.connect(
             self._open_output_path
@@ -970,6 +986,7 @@ class MainWindow(QMainWindow):
             update_status("Processing is already running")
             return
         self.btn_start.setEnabled(False)
+        self._last_task_kind = "file"
         self._start_worker = _StartWorker(
             self._start_cb,
             self._make_progress_plan(),
@@ -999,6 +1016,10 @@ class MainWindow(QMainWindow):
     def _on_progress_changed(self, snapshot: ProgressSnapshot) -> None:
         if snapshot.task_id != self._active_task_id:
             return
+        if snapshot.state is TaskState.IDLE:
+            self.progress_panel.hide()
+            self.btn_live.setEnabled(True)
+            return
         self.progress_panel.show()
         self.progress_panel.render(snapshot)
 
@@ -1007,6 +1028,15 @@ class MainWindow(QMainWindow):
         if worker is None or not worker.cancel_token.request_cancel():
             return
         worker.progress_tracker.cancelling("等待当前步骤安全停止")
+
+    def _on_retry_requested(self) -> None:
+        if (
+            self._last_task_kind == "live"
+            and self._last_live_camera_index is not None
+        ):
+            self._start_live(self._last_live_camera_index)
+            return
+        self._begin_processing()
 
     @staticmethod
     def _open_output_path(path: str) -> None:
@@ -1044,14 +1074,53 @@ class MainWindow(QMainWindow):
             if modules.globals.source_path is None:
                 update_status("Please select a source image first")
                 return
-            from modules.face_analyser import get_face_analyser
-            from modules.processors.frame.face_swapper import get_face_swapper
-            get_face_analyser()
-            get_face_swapper()
-            _open_webcam_preview(camera_index)
+            self._start_live(camera_index)
         else:
             modules.globals.source_target_map = []
             _open_live_mapper_dialog(camera_index, modules.globals.source_target_map)
+
+    def _start_live(self, camera_index: int) -> None:
+        if (
+            self._live_start_worker is not None
+            and self._live_start_worker.isRunning()
+        ):
+            update_status("Live startup is already running")
+            return
+        tracker = ProgressTracker(
+            ProgressPlan.live(),
+            publish=_emit_progress,
+        )
+        self._active_task_id = tracker.snapshot.task_id
+        self._live_progress = LiveProgressReporter(tracker)
+        self._last_task_kind = "live"
+        self._last_live_camera_index = camera_index
+        self.btn_live.setEnabled(False)
+        self._live_start_worker = LiveStartupWorker(
+            camera_index=camera_index,
+            reporter=self._live_progress,
+            prepare_models=self._prepare_live_models,
+        )
+        self._live_start_worker.ready.connect(self._on_live_ready)
+        self._live_start_worker.failed.connect(self._on_live_failed)
+        self._live_start_worker.start()
+
+    @staticmethod
+    def _prepare_live_models() -> None:
+        from modules.face_analyser import get_face_analyser
+        from modules.processors.frame.face_swapper import get_face_swapper
+
+        get_face_analyser()
+        get_face_swapper()
+
+    def _on_live_ready(self, capture: VideoCapturer) -> None:
+        if self._live_progress is None:
+            capture.release()
+            return
+        _open_webcam_preview(capture, self._live_progress)
+
+    def _on_live_failed(self, message: str) -> None:
+        update_status(message)
+        self.btn_live.setEnabled(True)
 
     def closeEvent(self, event):
         # Treat OS-level close as Destroy click
@@ -1136,11 +1205,18 @@ class PreviewWindow(QWidget):
 class _CaptureWorker(QThread):
     """Reads frames from the camera into a bounded queue. Drops on overflow."""
 
-    def __init__(self, cap, capture_queue: queue.Queue, stop_event: threading.Event):
+    def __init__(
+        self,
+        cap,
+        capture_queue: queue.Queue,
+        stop_event: threading.Event,
+        progress_reporter: LiveProgressReporter,
+    ):
         super().__init__()
         self._cap = cap
         self._queue = capture_queue
         self._stop = stop_event
+        self._progress_reporter = progress_reporter
 
     def run(self) -> None:
         while not self._stop.is_set():
@@ -1151,6 +1227,7 @@ class _CaptureWorker(QThread):
             try:
                 self._queue.put_nowait(frame)
             except queue.Full:
+                self._progress_reporter.frame_dropped()
                 try:
                     self._queue.get_nowait()
                 except queue.Empty:
@@ -1164,12 +1241,20 @@ class _CaptureWorker(QThread):
 class _ProcessingWorker(QThread):
     """Pulls raw frames, runs detect/swap/enhance, pushes processed frames."""
 
-    def __init__(self, capture_queue, processed_queue, stop_event, camera_fps: float):
+    def __init__(
+        self,
+        capture_queue,
+        processed_queue,
+        stop_event,
+        camera_fps: float,
+        progress_reporter: LiveProgressReporter,
+    ):
         super().__init__()
         self._cq = capture_queue
         self._pq = processed_queue
         self._stop = stop_event
         self._fps = camera_fps
+        self._progress_reporter = progress_reporter
 
     def run(self) -> None:
         frame_processors = get_frame_processors_modules(modules.globals.frame_processors)
@@ -1190,6 +1275,7 @@ class _ProcessingWorker(QThread):
             except queue.Empty:
                 continue
 
+            frame_started_at = time.perf_counter()
             temp_frame = frame
             if modules.globals.live_mirror:
                 temp_frame = gpu_flip(temp_frame, 1)
@@ -1286,9 +1372,18 @@ class _ProcessingWorker(QThread):
                     cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2,
                 )
 
+            frame_time_ms = (
+                time.perf_counter() - frame_started_at
+            ) * 1000
+            self._progress_reporter.frame_processed(
+                fps=fps,
+                frame_time_ms=frame_time_ms,
+                target_fps=self._fps,
+            )
             try:
                 self._pq.put_nowait(temp_frame)
             except queue.Full:
+                self._progress_reporter.frame_dropped()
                 try:
                     self._pq.get_nowait()
                 except queue.Empty:
@@ -1300,7 +1395,11 @@ class _ProcessingWorker(QThread):
 
 
 class WebcamPreviewWindow(QWidget):
-    def __init__(self, camera_index: int):
+    def __init__(
+        self,
+        capture: VideoCapturer,
+        progress_reporter: LiveProgressReporter,
+    ):
         super().__init__()
         self.setWindowTitle("Live Preview")
         self.resize(PREVIEW_DEFAULT_WIDTH, PREVIEW_DEFAULT_HEIGHT)
@@ -1311,11 +1410,8 @@ class WebcamPreviewWindow(QWidget):
         self._image_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout.addWidget(self._image_label, 1)
 
-        self._cap = VideoCapturer(camera_index)
-        if not self._cap.start(PREVIEW_DEFAULT_WIDTH, PREVIEW_DEFAULT_HEIGHT, 60):
-            update_status("Failed to start camera")
-            QTimer.singleShot(0, self.close)
-            return
+        self._cap = capture
+        self._progress_reporter = progress_reporter
 
         camera_fps = self._cap.actual_fps
         print(
@@ -1328,10 +1424,17 @@ class WebcamPreviewWindow(QWidget):
         self._stop_event = threading.Event()
 
         self._capture_worker = _CaptureWorker(
-            self._cap, self._capture_queue, self._stop_event
+            self._cap,
+            self._capture_queue,
+            self._stop_event,
+            self._progress_reporter,
         )
         self._processing_worker = _ProcessingWorker(
-            self._capture_queue, self._processed_queue, self._stop_event, camera_fps
+            self._capture_queue,
+            self._processed_queue,
+            self._stop_event,
+            camera_fps,
+            self._progress_reporter,
         )
         self._capture_worker.start()
         self._processing_worker.start()
@@ -1368,17 +1471,24 @@ class WebcamPreviewWindow(QWidget):
             self._cap.release()
         except Exception:
             pass
+        self._progress_reporter.stopped()
         global _WEBCAM_PREVIEW
         if _WEBCAM_PREVIEW is self:
             _WEBCAM_PREVIEW = None
         event.accept()
 
 
-def _open_webcam_preview(camera_index: int) -> None:
+def _open_webcam_preview(
+    capture: VideoCapturer,
+    progress_reporter: LiveProgressReporter,
+) -> None:
     global _WEBCAM_PREVIEW
     if _WEBCAM_PREVIEW is not None:
         _WEBCAM_PREVIEW.close()
-    _WEBCAM_PREVIEW = WebcamPreviewWindow(camera_index)
+    _WEBCAM_PREVIEW = WebcamPreviewWindow(
+        capture,
+        progress_reporter,
+    )
     _WEBCAM_PREVIEW.show()
 
 
@@ -1600,7 +1710,7 @@ class LiveMapperDialog(QDialog):
             simplify_maps()
             self.set_status("Mappings successfully submitted!")
             self.accept()
-            _open_webcam_preview(self._camera_index)
+            _MAIN._start_live(self._camera_index)
         else:
             self.set_status("At least 1 source with target is required!")
 
@@ -1662,5 +1772,6 @@ def init(
 
     # Route status updates onto the UI thread regardless of caller.
     _BRIDGE.statusChanged.connect(_MAIN.set_status)
+    _BRIDGE.progressChanged.connect(_MAIN._on_progress_changed)
 
     return _Window(_APP, _MAIN)

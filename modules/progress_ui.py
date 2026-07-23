@@ -32,6 +32,7 @@ STAGE_LABELS = {
     ProgressStage.AUDIO: "恢复音频",
     ProgressStage.VERIFY: "校验输出",
     ProgressStage.LIVE_START: "启动实时处理",
+    ProgressStage.FIRST_FRAME: "等待首个处理帧",
     ProgressStage.LIVE_RUNNING: "实时运行中",
 }
 
@@ -146,6 +147,12 @@ class ProgressPanel(QFrame):
         self._render_progress(snapshot)
         self._render_text(snapshot)
         self._render_actions(snapshot)
+        self.setProperty(
+            "performanceLimited",
+            snapshot.performance_limited,
+        )
+        self.style().unpolish(self)
+        self.style().polish(self)
 
     def _render_progress(self, snapshot: ProgressSnapshot) -> None:
         if snapshot.state is TaskState.LIVE:
@@ -197,6 +204,19 @@ class ProgressPanel(QFrame):
             self.stage_label.setText(snapshot.message or stage_name)
 
         metrics = []
+        if snapshot.state is TaskState.LIVE:
+            if snapshot.fps is not None:
+                metrics.append(f"{snapshot.fps:.1f} FPS")
+            if snapshot.frame_time_ms is not None:
+                metrics.append(f"{snapshot.frame_time_ms:.1f} ms/帧")
+            metrics.append(f"丢帧 {snapshot.dropped_frames}")
+            self.metrics_label.setText(" · ".join(metrics))
+            self.stage_details_label.setText(
+                "性能受限"
+                if snapshot.performance_limited
+                else "实时处理稳定运行"
+            )
+            return
         if snapshot.completed is not None and snapshot.total is not None:
             count = (
                 f"{_format_number(snapshot.completed)} / "
