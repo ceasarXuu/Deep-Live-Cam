@@ -369,12 +369,8 @@ def _emit_status(text: str) -> None:
 
 
 def update_status(text: str) -> None:
-    """Thread-safe status update — uses signal if called off-UI thread."""
+    """Thread-safe status update without re-entering the UI event loop."""
     _emit_status(_(text))
-    if _APP is not None and QThread.currentThread() is _APP.thread():
-        # On UI thread — flush events so the user sees the update during
-        # long synchronous start() runs.
-        _APP.processEvents()
 
 
 def check_and_ignore_nsfw(target, destroy: Optional[Callable] = None) -> bool:
