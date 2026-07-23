@@ -1060,7 +1060,18 @@ def process_image(source_path: str, target_path: str, output_path: str) -> bool:
                  update_status(f"Error reading or analyzing source image {source_path}: {src_e}", NAME)
                  return False
 
-            result = process_frame(source_face, target_frame)
+            target_face = get_one_face(target_frame)
+            if target_face is None:
+                update_status(
+                    f"Error: No face found in target image: {target_path}",
+                    NAME,
+                )
+                return False
+            result = process_frame(
+                source_face,
+                target_frame,
+                target_face=target_face,
+            )
 
         # Write the result if processing was successful
         if result is not None:

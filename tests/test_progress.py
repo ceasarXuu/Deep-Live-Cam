@@ -98,6 +98,16 @@ class ProgressTrackerTests(unittest.TestCase):
         self.assertEqual(tracker.snapshot.state, TaskState.CANCELLING)
         self.assertEqual(tracker.snapshot.stage, ProgressStage.SWAP)
 
+    def test_cancelling_state_cannot_become_succeeded(self):
+        tracker = ProgressTracker(ProgressPlan.image(False))
+        tracker.start_stage(ProgressStage.SWAP)
+        tracker.cancelling("stopping")
+
+        tracker.succeeded(message="late success")
+
+        self.assertEqual(tracker.snapshot.state, TaskState.CANCELLING)
+        self.assertEqual(tracker.snapshot.message, "stopping")
+
     def test_live_stop_rejects_late_frame_metric(self):
         tracker = ProgressTracker(ProgressPlan.live())
         tracker.live(

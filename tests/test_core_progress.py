@@ -19,6 +19,32 @@ from modules.progress import (
 
 
 class CoreProgressContractTests(unittest.TestCase):
+    def test_face_swapper_rejects_target_without_detectable_face(self):
+        from modules.processors.frame import face_swapper
+
+        source_frame = object()
+        target_frame = object()
+        with patch.object(
+            face_swapper,
+            "imread_unicode",
+            side_effect=[target_frame, source_frame],
+        ), patch.object(
+            face_swapper,
+            "get_one_face",
+            side_effect=[object(), None],
+        ), patch.object(
+            face_swapper,
+            "imwrite_unicode",
+        ) as write:
+            result = face_swapper.process_image(
+                "/tmp/source.png",
+                "/tmp/target.png",
+                "/tmp/output.png",
+            )
+
+        self.assertFalse(result)
+        write.assert_not_called()
+
     def test_start_accepts_optional_progress_context(self):
         from modules import core
 

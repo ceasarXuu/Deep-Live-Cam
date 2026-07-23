@@ -13,6 +13,33 @@ from modules.progress import (
 
 
 class StagedOutputTests(unittest.TestCase):
+    def test_map_faces_uses_mapping_task_directory_for_encoding(self):
+        from modules import core, task_runtime, utilities
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = os.path.join(directory, "clip.mp4")
+            mapping_tracker = ProgressTracker(ProgressPlan.mapping())
+            token = CancellationToken()
+            with task_runtime.activate(mapping_tracker, token):
+                mapping_directory = utilities.get_temp_directory_path(
+                    target
+                )
+            frame_path = os.path.join(mapping_directory, "0001.png")
+            with patch.multiple(
+                core.modules.globals,
+                map_faces=True,
+                source_target_map=[
+                    {
+                        "target_faces_in_frame": [
+                            {"location": frame_path}
+                        ]
+                    }
+                ],
+            ):
+                self.assertEqual(
+                    utilities.get_temp_directory_path(target),
+                    mapping_directory,
+                )
     def test_commit_replaces_existing_output_only_after_staging(self):
         from modules import utilities
 

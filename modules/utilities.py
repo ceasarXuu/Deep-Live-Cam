@@ -219,6 +219,12 @@ def get_temp_frame_paths(target_path: str) -> List[str]:
 
 
 def get_temp_directory_path(target_path: str) -> str:
+    if modules.globals.map_faces:
+        for mapping in modules.globals.source_target_map:
+            for frame in mapping.get("target_faces_in_frame", ()):
+                location = frame.get("location")
+                if location:
+                    return os.path.dirname(location)
     target_name, _ = os.path.splitext(os.path.basename(target_path))
     target_directory_path = os.path.dirname(target_path)
     try:
@@ -295,6 +301,24 @@ def cleanup_task_artifacts(
         and not os.listdir(parent_directory_path)
     ):
         os.rmdir(parent_directory_path)
+
+
+def cleanup_mapped_frame_artifacts(frame_paths: List[str]) -> None:
+    """Remove only the temp directory containing this mapping's frames."""
+    directories = {
+        os.path.dirname(path)
+        for path in frame_paths
+        if path
+    }
+    for directory in directories:
+        parent = os.path.dirname(directory)
+        if (
+            os.path.basename(parent) == TEMP_DIRECTORY
+            and os.path.isdir(directory)
+        ):
+            shutil.rmtree(directory)
+        if os.path.isdir(parent) and not os.listdir(parent):
+            os.rmdir(parent)
 
 
 def normalize_output_path(source_path: str, target_path: str, output_path: str) -> Any:

@@ -83,6 +83,7 @@ from modules.progress_ui import ProgressPanel
 from modules.preview_progress import PreviewWorker, process_preview_frame
 from modules.processors.frame.core import get_frame_processors_modules
 from modules.task_request import FileTaskRequest
+from modules.task_runtime import activate as activate_task_runtime
 from modules.utilities import (
     has_image_extension,
     is_image,
@@ -976,17 +977,18 @@ class MainWindow(QMainWindow):
             return
 
         def analyse(*, progress_tracker, cancel_token):
-            modules.globals.source_target_map = []
-            if is_image(modules.globals.target_path):
-                get_unique_faces_from_target_image(
-                    progress_tracker,
-                    cancel_token,
-                )
-            elif is_video(modules.globals.target_path):
-                get_unique_faces_from_target_video(
-                    progress_tracker,
-                    cancel_token,
-                )
+            with activate_task_runtime(progress_tracker, cancel_token):
+                modules.globals.source_target_map = []
+                if is_image(modules.globals.target_path):
+                    get_unique_faces_from_target_image(
+                        progress_tracker,
+                        cancel_token,
+                    )
+                elif is_video(modules.globals.target_path):
+                    get_unique_faces_from_target_video(
+                        progress_tracker,
+                        cancel_token,
+                    )
             cancel_token.raise_if_cancelled()
             if not modules.globals.source_target_map:
                 progress_tracker.failed_status(
@@ -1018,7 +1020,8 @@ class MainWindow(QMainWindow):
 
     def _on_map_analysis_finished(self) -> None:
         self._map_worker = None
-        self._set_file_controls_enabled(True)
+        if _MAPPER is None or not _MAPPER.isVisible():
+            self._set_file_controls_enabled(True)
 
     def _select_output_and_start(self) -> None:
         global _RECENT_OUTPUT_DIR
@@ -1353,7 +1356,21 @@ class MainWindow(QMainWindow):
         self.btn_start.setEnabled(True)
 
     def closeEvent(self, event):
-        # Treat OS-level close as Destroy click
+        for worker in (
+            self._start_worker,
+            self._preview_worker,
+            self._map_worker,
+            self._live_start_worker,
+        ):
+            if worker is None or not worker.isRunning():
+                continue
+            worker.cancel_token.request_cancel()
+            worker.progress_tracker.cancelling(
+                "应用关闭，等待当前步骤安全停止"
+            )
+            worker.wait()
+        if _WEBCAM_PREVIEW is not None:
+            _WEBCAM_PREVIEW.close()
         self._destroy_cb()
         event.accept()
 
@@ -1945,6 +1962,9 @@ def _open_mapper_dialog(start_cb: Callable, mapping: list) -> None:
     global _MAPPER
     close_mapper_window()
     _MAPPER = MapperDialog(start_cb, mapping)
+    _MAPPER.finished.connect(
+        lambda _result: _MAIN._set_file_controls_enabled(True)
+    )
     _MAPPER.show()
 
 

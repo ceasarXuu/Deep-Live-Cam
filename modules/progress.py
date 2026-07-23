@@ -471,12 +471,7 @@ class ProgressTracker:
                 return self._snapshot
             if (
                 current_state is TaskState.CANCELLING
-                and proposed_state
-                in {
-                    TaskState.PREPARING,
-                    TaskState.RUNNING,
-                    TaskState.LIVE,
-                }
+                and proposed_state not in {None, TaskState.CANCELLED}
             ):
                 return self._snapshot
             changes["elapsed_seconds"] = max(

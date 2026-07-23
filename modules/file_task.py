@@ -14,9 +14,11 @@ from modules.progress import (
     TaskCancelled,
 )
 from modules.utilities import (
+    cleanup_mapped_frame_artifacts,
     cleanup_task_artifacts,
     get_staged_output_path,
     has_image_extension,
+    commit_staged_output,
 )
 from modules.task_runtime import activate
 from modules.task_request import FileTaskRequest
@@ -116,6 +118,10 @@ class FileTaskContext:
             self.staged_output_path,
             self.tracker.snapshot.task_id,
         )
+        if self.request.map_faces and not self.request.keep_frames:
+            cleanup_mapped_frame_artifacts(
+                list(self.request.mapped_frame_paths)
+            )
 
 
 def prepare_file_processors(
@@ -165,3 +171,28 @@ def prepare_file_processors(
         cancel_token.raise_if_cancelled()
     tracker.complete_stage("模型准备完成")
     return True
+
+
+def finalize_file_output(
+    *,
+    tracker: ProgressTracker,
+    cancel_token: CancellationToken,
+    staged_path: str,
+    output_path: str,
+    validation_message: str,
+    success_message: str,
+    after_commit: Callable[[], None] | None = None,
+) -> None:
+    """Commit and publish success atomically against cancellation."""
+
+    def commit() -> None:
+        commit_staged_output(staged_path, output_path)
+        if after_commit is not None:
+            after_commit()
+        tracker.complete_stage(validation_message)
+        tracker.succeeded(
+            output_path=output_path,
+            message=success_message,
+        )
+
+    cancel_token.run_if_active(commit)

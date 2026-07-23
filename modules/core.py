@@ -27,6 +27,7 @@ import modules.ui as ui
 from modules import imread_unicode
 from modules.file_task import (
     FileTaskContext,
+    finalize_file_output,
     prepare_file_processors,
 )
 from modules.progress import (
@@ -38,7 +39,6 @@ from modules.task_request import FileTaskRequest
 from modules.processors.frame.core import get_frame_processors_modules, process_video_in_memory
 from modules.utilities import (
     clean_temp,
-    commit_staged_output,
     create_temp,
     create_video,
     detect_fps,
@@ -50,14 +50,11 @@ from modules.utilities import (
     normalize_output_path,
     restore_audio,
 )
-
 if HAS_TORCH and 'ROCMExecutionProvider' in modules.globals.execution_providers:
     del torch
 warnings.filterwarnings('ignore', category=FutureWarning, module='insightface')
 if HAS_TORCH:
     warnings.filterwarnings('ignore', category=UserWarning, module='torchvision')
-
-
 def parse_args() -> None:
     signal.signal(signal.SIGINT, lambda signal_number, frame: destroy())
     program = argparse.ArgumentParser()
@@ -110,16 +107,12 @@ def parse_args() -> None:
     modules.globals.execution_threads = args.execution_threads
     modules.globals.lang = args.lang
 
-    # The argparse default (None) avoids evaluating suggest_execution_threads()
-    # before providers are decoded, and deprecated-arg overrides above may
-    # have already set execution_threads.
     if modules.globals.execution_threads is None:
         modules.globals.execution_threads = suggest_execution_threads()
 
     for enhancer_key in ('face_enhancer', 'face_enhancer_gpen256', 'face_enhancer_gpen512'):
         modules.globals.fp_ui[enhancer_key] = enhancer_key in args.frame_processor
 
-    # translate deprecated args
     if args.source_path_deprecated:
         print('\033[33mArgument -f and --face are deprecated. Use -s and --source instead.\033[0m')
         modules.globals.source_path = args.source_path_deprecated
@@ -322,16 +315,20 @@ def _start_processing(
         )
         if imread_unicode(staged_output_path) is not None:
             elapsed = time.time() - start_time
-            cancel_token.raise_if_cancelled()
-            commit_staged_output(
-                staged_output_path,
-                modules.globals.output_path,
-            )
-            update_status(f'Processing to image succeed! (Time: {elapsed:.2f}s)')
-            progress_tracker.complete_stage("图片输出校验通过")
-            progress_tracker.succeeded(
+
+            def report_image_success() -> None:
+                update_status(
+                    f'Processing to image succeed! '
+                    f'(Time: {elapsed:.2f}s)'
+                )
+            finalize_file_output(
+                tracker=progress_tracker,
+                cancel_token=cancel_token,
+                staged_path=staged_output_path,
                 output_path=modules.globals.output_path,
-                message=f"图片处理完成，用时 {elapsed:.2f} 秒",
+                validation_message="图片输出校验通过",
+                success_message=f"图片处理完成，用时 {elapsed:.2f} 秒",
+                after_commit=report_image_success,
             )
         else:
             message = 'Processing to image failed!'
@@ -463,17 +460,20 @@ def _start_processing(
         message="校验视频输出",
     )
     if is_decodable_video(staged_output_path):
-        cancel_token.raise_if_cancelled()
-        commit_staged_output(
-            staged_output_path,
-            modules.globals.output_path,
-        )
-        clean_temp(modules.globals.target_path)
-        update_status(f'Video processing succeeded! Total time: {total_time:.2f}s')
-        progress_tracker.complete_stage("视频输出校验通过")
-        progress_tracker.succeeded(
+        def report_video_success() -> None:
+            clean_temp(modules.globals.target_path)
+            update_status(
+                f'Video processing succeeded! '
+                f'Total time: {total_time:.2f}s'
+            )
+        finalize_file_output(
+            tracker=progress_tracker,
+            cancel_token=cancel_token,
+            staged_path=staged_output_path,
             output_path=modules.globals.output_path,
-            message=f"视频处理完成，用时 {total_time:.2f} 秒",
+            validation_message="视频输出校验通过",
+            success_message=f"视频处理完成，用时 {total_time:.2f} 秒",
+            after_commit=report_video_success,
         )
     else:
         message = 'Processing to video failed!'

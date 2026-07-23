@@ -329,6 +329,28 @@ class StartProcessingTests(unittest.TestCase):
         window._set_file_controls_enabled.assert_called_once_with(True)
         self.assertIsNone(window._start_worker)
 
+    def test_close_cancels_and_waits_for_running_background_worker(self):
+        from modules import ui
+
+        worker = Mock()
+        worker.isRunning.return_value = True
+        window = types.SimpleNamespace(
+            _start_worker=worker,
+            _preview_worker=None,
+            _map_worker=None,
+            _live_start_worker=None,
+            _destroy_cb=Mock(),
+        )
+        event = Mock()
+        with patch.object(ui, "_WEBCAM_PREVIEW", None):
+            ui.MainWindow.closeEvent(window, event)
+
+        worker.cancel_token.request_cancel.assert_called_once_with()
+        worker.progress_tracker.cancelling.assert_called_once()
+        worker.wait.assert_called_once_with()
+        window._destroy_cb.assert_called_once_with()
+        event.accept.assert_called_once_with()
+
     def test_file_processing_disables_live_action(self):
         from modules import ui
 

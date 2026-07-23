@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import threading
 from enum import Enum
+from typing import Callable, TypeVar
+
+
+T = TypeVar("T")
 
 
 class TaskState(str, Enum):
@@ -55,3 +59,10 @@ class CancellationToken:
     def raise_if_cancelled(self) -> None:
         if self._event.is_set():
             raise TaskCancelled()
+
+    def run_if_active(self, action: Callable[[], T]) -> T:
+        """Run a final commit atomically against cancellation requests."""
+        with self._lock:
+            if self._event.is_set():
+                raise TaskCancelled()
+            return action()

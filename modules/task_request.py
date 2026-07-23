@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import copy
 from dataclasses import dataclass
 from typing import Iterator
 
@@ -32,6 +33,7 @@ class FileTaskRequest:
     mouth_mask_size: float
     enable_interpolation: bool
     interpolation_weight: float
+    fp_ui: tuple[tuple[str, bool], ...]
     source_target_map: tuple
 
     @property
@@ -69,7 +71,10 @@ class FileTaskRequest:
             mouth_mask_size=g.mouth_mask_size,
             enable_interpolation=g.enable_interpolation,
             interpolation_weight=g.interpolation_weight,
-            source_target_map=tuple(g.source_target_map),
+            fp_ui=tuple(sorted(g.fp_ui.items())),
+            source_target_map=tuple(
+                copy.deepcopy(g.source_target_map)
+            ),
         )
 
     @contextmanager
@@ -82,6 +87,7 @@ class FileTaskRequest:
             if field != "source_target_map"
         }
         values["frame_processors"] = list(self.frame_processors)
+        values["fp_ui"] = dict(self.fp_ui)
         values["source_target_map"] = list(self.source_target_map)
         previous = {field: getattr(g, field) for field in values}
         try:

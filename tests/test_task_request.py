@@ -14,10 +14,12 @@ class FileTaskRequestTests(unittest.TestCase):
             output_path="/tmp/output-a.png",
             frame_processors=["face_swapper"],
             keep_audio=True,
+            fp_ui={"face_enhancer": False},
         ):
             request = FileTaskRequest.capture()
             modules.globals.source_path = "/tmp/source-b.png"
             modules.globals.frame_processors = ["face_enhancer"]
+            modules.globals.fp_ui = {"face_enhancer": True}
 
             with request.activate():
                 self.assertEqual(
@@ -28,6 +30,10 @@ class FileTaskRequestTests(unittest.TestCase):
                     modules.globals.frame_processors,
                     ["face_swapper"],
                 )
+                self.assertEqual(
+                    modules.globals.fp_ui,
+                    {"face_enhancer": False},
+                )
 
             self.assertEqual(
                 modules.globals.source_path,
@@ -36,6 +42,10 @@ class FileTaskRequestTests(unittest.TestCase):
             self.assertEqual(
                 modules.globals.frame_processors,
                 ["face_enhancer"],
+            )
+            self.assertEqual(
+                modules.globals.fp_ui,
+                {"face_enhancer": True},
             )
 
 
