@@ -2,6 +2,13 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
+from modules.progress import (
+    ProgressPlan,
+    ProgressSnapshot,
+    ProgressStage,
+    TaskState,
+)
+
 
 class StatusUpdateTests(unittest.TestCase):
     def test_status_update_does_not_reenter_the_ui_event_loop(self):
@@ -53,34 +60,122 @@ class PreviewFrameTests(unittest.TestCase):
 
 
 class StartProcessingTests(unittest.TestCase):
+    def test_worker_passes_progress_context_and_publishes_snapshots(self):
+        from modules import ui
+
+        received = {}
+        snapshots = []
+
+        def callback(*, progress_tracker, cancel_token):
+            received["tracker"] = progress_tracker
+            received["token"] = cancel_token
+            progress_tracker.start_stage(
+                ProgressStage.PREPARE,
+                message="Preparing",
+            )
+
+        worker = ui._StartWorker(callback, ProgressPlan.image())
+        worker.progressChanged.connect(snapshots.append)
+
+        worker.run()
+
+        self.assertIs(received["tracker"], worker.progress_tracker)
+        self.assertIs(received["token"], worker.cancel_token)
+        self.assertEqual(snapshots[-1].message, "Preparing")
+
+    def test_worker_preserves_original_exception_in_failed_snapshot(self):
+        from modules import ui
+
+        snapshots = []
+
+        def callback(**_kwargs):
+            raise ValueError("decoder broke")
+
+        worker = ui._StartWorker(callback, ProgressPlan.image())
+        worker.progressChanged.connect(snapshots.append)
+
+        with patch.object(ui.traceback, "print_exc") as print_exc:
+            worker.run()
+
+        print_exc.assert_called_once_with()
+        self.assertEqual(snapshots[-1].state, TaskState.FAILED)
+        self.assertEqual(snapshots[-1].error_type, "ValueError")
+        self.assertEqual(snapshots[-1].error_message, "decoder broke")
+
     def test_start_processing_runs_callback_in_worker(self):
         from modules import ui
 
         callback = Mock()
         button = Mock()
+        panel = Mock()
         worker = Mock()
         worker.isRunning.return_value = False
+        worker.progress_tracker.snapshot.task_id = "task-1"
         worker_type = Mock(return_value=worker)
         window = types.SimpleNamespace(
             _start_cb=callback,
             _start_worker=None,
+            _active_task_id=None,
             btn_start=button,
+            progress_panel=panel,
+            _make_progress_plan=Mock(return_value=ProgressPlan.image()),
             _on_start_finished=Mock(),
             _on_start_failed=Mock(),
+            _on_progress_changed=Mock(),
         )
 
         with patch.object(ui, "_StartWorker", worker_type):
             ui.MainWindow._begin_processing(window)
 
-        worker_type.assert_called_once_with(callback)
+        worker_type.assert_called_once_with(
+            callback,
+            window._make_progress_plan.return_value,
+        )
         button.setEnabled.assert_called_once_with(False)
         worker.start.assert_called_once_with()
+        self.assertEqual(window._active_task_id, "task-1")
+
+    def test_main_window_ignores_snapshot_from_old_task(self):
+        from modules import ui
+
+        panel = Mock()
+        window = types.SimpleNamespace(
+            _active_task_id="current",
+            progress_panel=panel,
+        )
+        stale = ProgressSnapshot(
+            task_id="old",
+            state=TaskState.RUNNING,
+        )
+
+        ui.MainWindow._on_progress_changed(window, stale)
+
+        panel.render.assert_not_called()
+
+    def test_cancel_requests_worker_token_once(self):
+        from modules import ui
+
+        worker = Mock()
+        worker.cancel_token.request_cancel.return_value = True
+        window = types.SimpleNamespace(
+            _start_worker=worker,
+        )
+
+        ui.MainWindow._on_cancel_requested(window)
+
+        worker.cancel_token.request_cancel.assert_called_once_with()
+        worker.progress_tracker.cancelling.assert_called_once_with(
+            "等待当前步骤安全停止"
+        )
 
     def test_finished_processing_reenables_start(self):
         from modules import ui
 
         button = Mock()
-        window = types.SimpleNamespace(btn_start=button, _start_worker=Mock())
+        window = types.SimpleNamespace(
+            btn_start=button,
+            _start_worker=Mock(),
+        )
 
         ui.MainWindow._on_start_finished(window)
 

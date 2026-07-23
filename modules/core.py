@@ -26,6 +26,7 @@ except ImportError:
 import modules.globals
 import modules.metadata
 import modules.ui as ui
+from modules.progress import CancellationToken, ProgressTracker
 from modules.processors.frame.core import get_frame_processors_modules, process_video_in_memory
 from modules.utilities import has_image_extension, is_image, is_video, detect_fps, create_video, extract_frames, get_temp_frame_paths, restore_audio, create_temp, move_temp, clean_temp, normalize_output_path
 
@@ -226,7 +227,10 @@ def update_status(message: str, scope: str = 'DLC.CORE') -> None:
     if not modules.globals.headless:
         ui.update_status(message)
 
-def start() -> None:
+def start(
+    progress_tracker: ProgressTracker | None = None,
+    cancel_token: CancellationToken | None = None,
+) -> None:
     """Start processing with performance monitoring."""
     import time
     

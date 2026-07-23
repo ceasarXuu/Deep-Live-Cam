@@ -68,6 +68,14 @@ from modules.face_analyser import (
 )
 from modules.gettext import LanguageManager
 from modules.gpu_processing import gpu_cvt_color, gpu_flip, gpu_resize
+from modules.progress import (
+    CancellationToken,
+    ProgressPlan,
+    ProgressSnapshot,
+    ProgressTracker,
+    TaskCancelled,
+)
+from modules.progress_ui import ProgressPanel
 from modules.processors.frame.core import get_frame_processors_modules
 from modules.utilities import (
     has_image_extension,
@@ -470,17 +478,29 @@ class _StartWorker(QThread):
     """Runs file processing without blocking the Qt event loop."""
 
     failed = Signal(str)
+    progressChanged = Signal(object)
 
-    def __init__(self, start_cb: Callable[[], None]):
+    def __init__(self, start_cb: Callable, progress_plan: ProgressPlan):
         super().__init__()
         self._start_cb = start_cb
+        self.cancel_token = CancellationToken()
+        self.progress_tracker = ProgressTracker(
+            progress_plan,
+            publish=self.progressChanged.emit,
+        )
 
     def run(self) -> None:
         print("[DLC.UI] processing_worker event=start")
         try:
-            self._start_cb()
+            self._start_cb(
+                progress_tracker=self.progress_tracker,
+                cancel_token=self.cancel_token,
+            )
+        except TaskCancelled:
+            self.progress_tracker.cancelled("处理已安全取消")
         except Exception as error:
             traceback.print_exc()
+            self.progress_tracker.failed(error)
             self.failed.emit(str(error))
         finally:
             print("[DLC.UI] processing_worker event=finish")
@@ -493,6 +513,7 @@ class MainWindow(QMainWindow):
         self._start_cb = start_cb
         self._destroy_cb = destroy_cb
         self._start_worker: Optional[_StartWorker] = None
+        self._active_task_id: Optional[str] = None
 
         self.setWindowTitle(
             f"{modules.metadata.name} {modules.metadata.version} {modules.metadata.edition}"
@@ -520,6 +541,13 @@ class MainWindow(QMainWindow):
 
         # Camera selection
         layout.addWidget(self._build_camera_card())
+
+        self.progress_panel = ProgressPanel()
+        self.progress_panel.hide()
+        self.progress_panel.cancelRequested.connect(
+            self._on_cancel_requested
+        )
+        layout.addWidget(self.progress_panel)
 
         # Status & footer
         self._status_label = QLabel("")
@@ -932,10 +960,43 @@ class MainWindow(QMainWindow):
             update_status("Processing is already running")
             return
         self.btn_start.setEnabled(False)
-        self._start_worker = _StartWorker(self._start_cb)
+        self._start_worker = _StartWorker(
+            self._start_cb,
+            self._make_progress_plan(),
+        )
+        self._active_task_id = (
+            self._start_worker.progress_tracker.snapshot.task_id
+        )
+        self._start_worker.progressChanged.connect(
+            self._on_progress_changed
+        )
         self._start_worker.failed.connect(self._on_start_failed)
         self._start_worker.finished.connect(self._on_start_finished)
         self._start_worker.start()
+
+    def _make_progress_plan(self) -> ProgressPlan:
+        enhancer_enabled = any(
+            name.startswith("face_enhancer")
+            for name in modules.globals.frame_processors
+        )
+        if has_image_extension(modules.globals.target_path or ""):
+            return ProgressPlan.image(enhancer_enabled=enhancer_enabled)
+        return ProgressPlan.video(
+            enhancer_enabled=enhancer_enabled,
+            audio_enabled=modules.globals.keep_audio,
+        )
+
+    def _on_progress_changed(self, snapshot: ProgressSnapshot) -> None:
+        if snapshot.task_id != self._active_task_id:
+            return
+        self.progress_panel.show()
+        self.progress_panel.render(snapshot)
+
+    def _on_cancel_requested(self) -> None:
+        worker = self._start_worker
+        if worker is None or not worker.cancel_token.request_cancel():
+            return
+        worker.progress_tracker.cancelling("等待当前步骤安全停止")
 
     def _on_start_failed(self, message: str) -> None:
         update_status(f"Processing failed: {message}")
