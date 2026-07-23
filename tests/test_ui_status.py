@@ -120,6 +120,21 @@ class PreviewFrameTests(unittest.TestCase):
 
 
 class StartProcessingTests(unittest.TestCase):
+    def test_map_faces_start_uses_background_analysis_entry(self):
+        from modules import ui
+
+        window = types.SimpleNamespace(
+            _begin_map_analysis=Mock(),
+        )
+        with patch.object(ui, "_MAPPER", None), patch.object(
+            ui.modules.globals,
+            "map_faces",
+            True,
+        ):
+            ui.MainWindow._on_start(window)
+
+        window._begin_map_analysis.assert_called_once_with()
+
     def test_worker_passes_progress_context_and_publishes_snapshots(self):
         from modules import ui
 
@@ -142,6 +157,25 @@ class StartProcessingTests(unittest.TestCase):
         self.assertIs(received["tracker"], worker.progress_tracker)
         self.assertIs(received["token"], worker.cancel_token)
         self.assertEqual(snapshots[-1].message, "Preparing")
+
+    def test_worker_passes_frozen_request_when_provided(self):
+        from modules import ui
+
+        callback = Mock()
+        request = Mock()
+        worker = ui._StartWorker(
+            callback,
+            ProgressPlan.image(),
+            request,
+        )
+
+        worker.run()
+
+        callback.assert_called_once_with(
+            progress_tracker=worker.progress_tracker,
+            cancel_token=worker.cancel_token,
+            task_request=request,
+        )
 
     def test_worker_preserves_original_exception_in_failed_snapshot(self):
         from modules import ui
@@ -173,6 +207,7 @@ class StartProcessingTests(unittest.TestCase):
         worker.isRunning.return_value = False
         worker.progress_tracker.snapshot.task_id = "task-1"
         worker_type = Mock(return_value=worker)
+        request = Mock()
         window = types.SimpleNamespace(
             _start_cb=callback,
             _start_worker=None,
@@ -184,16 +219,20 @@ class StartProcessingTests(unittest.TestCase):
             _on_start_finished=Mock(),
             _on_start_failed=Mock(),
             _on_progress_changed=Mock(),
+            _set_file_controls_enabled=Mock(),
+            _last_file_request=None,
+            _last_task_kind=None,
         )
 
         with patch.object(ui, "_StartWorker", worker_type):
-            ui.MainWindow._begin_processing(window)
+            ui.MainWindow._begin_processing(window, request)
 
         worker_type.assert_called_once_with(
             callback,
             window._make_progress_plan.return_value,
+            request,
         )
-        button.setEnabled.assert_called_once_with(False)
+        window._set_file_controls_enabled.assert_called_once_with(False)
         worker.start.assert_called_once_with()
         self.assertEqual(window._active_task_id, "task-1")
 
@@ -247,6 +286,21 @@ class StartProcessingTests(unittest.TestCase):
             "等待当前步骤安全停止"
         )
 
+    def test_retry_reuses_frozen_file_request(self):
+        from modules import ui
+
+        request = Mock()
+        window = types.SimpleNamespace(
+            _last_task_kind="file",
+            _last_live_camera_index=None,
+            _last_file_request=request,
+            _begin_processing=Mock(),
+        )
+
+        ui.MainWindow._on_retry_requested(window)
+
+        window._begin_processing.assert_called_once_with(request)
+
     def test_open_output_uses_local_file_url(self):
         from modules import ui
 
@@ -267,12 +321,12 @@ class StartProcessingTests(unittest.TestCase):
             btn_start=button,
             btn_live=live_button,
             _start_worker=Mock(),
+            _set_file_controls_enabled=Mock(),
         )
 
         ui.MainWindow._on_start_finished(window)
 
-        button.setEnabled.assert_called_once_with(True)
-        live_button.setEnabled.assert_called_once_with(True)
+        window._set_file_controls_enabled.assert_called_once_with(True)
         self.assertIsNone(window._start_worker)
 
     def test_file_processing_disables_live_action(self):
@@ -282,6 +336,7 @@ class StartProcessingTests(unittest.TestCase):
         worker = Mock()
         worker.isRunning.return_value = False
         worker.progress_tracker.snapshot.task_id = "task-1"
+        request = Mock()
         window = types.SimpleNamespace(
             _start_cb=callback,
             _start_worker=None,
@@ -295,12 +350,14 @@ class StartProcessingTests(unittest.TestCase):
             _on_start_finished=Mock(),
             _on_start_failed=Mock(),
             _on_progress_changed=Mock(),
+            _set_file_controls_enabled=Mock(),
+            _last_file_request=None,
         )
 
         with patch.object(ui, "_StartWorker", return_value=worker):
-            ui.MainWindow._begin_processing(window)
+            ui.MainWindow._begin_processing(window, request)
 
-        window.btn_live.setEnabled.assert_called_once_with(False)
+        window._set_file_controls_enabled.assert_called_once_with(False)
 
     def test_live_start_is_blocked_while_file_worker_runs(self):
         from modules import ui

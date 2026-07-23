@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Iterable, Sequence
+import time
+from typing import Callable, Sequence
 
 from modules.progress import (
     CancellationToken,
@@ -18,47 +19,45 @@ from modules.utilities import (
     has_image_extension,
 )
 from modules.task_runtime import activate
+from modules.task_request import FileTaskRequest
 
 
 @dataclass(frozen=True)
 class FileTaskContext:
     tracker: ProgressTracker
     cancel_token: CancellationToken
-    target_path: str
+    request: FileTaskRequest
     staged_output_path: str
 
     @classmethod
     def create(
         cls,
         *,
-        target_path: str,
-        output_path: str,
-        frame_processors: Iterable[str],
-        audio_enabled: bool,
+        request: FileTaskRequest,
         tracker: ProgressTracker | None,
         cancel_token: CancellationToken | None,
     ) -> "FileTaskContext":
         enhancer_enabled = any(
             name.startswith("face_enhancer")
-            for name in frame_processors
+            for name in request.frame_processors
         )
         if tracker is None:
-            if has_image_extension(target_path or ""):
+            if has_image_extension(request.target_path):
                 plan = ProgressPlan.image(
                     enhancer_enabled=enhancer_enabled
                 )
             else:
                 plan = ProgressPlan.video(
                     enhancer_enabled=enhancer_enabled,
-                    audio_enabled=audio_enabled,
+                    audio_enabled=request.keep_audio,
                 )
             tracker = ProgressTracker(plan)
         return cls(
             tracker=tracker,
             cancel_token=cancel_token or CancellationToken(),
-            target_path=target_path,
+            request=request,
             staged_output_path=get_staged_output_path(
-                output_path,
+                request.output_path,
                 tracker.snapshot.task_id,
             ),
         )
@@ -70,13 +69,23 @@ class FileTaskContext:
             None,
         ],
     ) -> None:
+        started_at = time.monotonic()
+        task_id = self.tracker.snapshot.task_id
+        print(
+            "[DLC.TASK] "
+            f"event=start task_id={task_id} kind=file "
+            f"target={self.request.target_path!r} "
+            f"output={self.request.output_path!r}",
+            flush=True,
+        )
         try:
-            with activate(self.tracker, self.cancel_token):
-                process(
-                    self.tracker,
-                    self.cancel_token,
-                    self.staged_output_path,
-                )
+            with self.request.activate():
+                with activate(self.tracker, self.cancel_token):
+                    process(
+                        self.tracker,
+                        self.cancel_token,
+                        self.staged_output_path,
+                    )
             if self.tracker.snapshot.state.value == "failed":
                 self._cleanup()
         except TaskCancelled:
@@ -86,11 +95,26 @@ class FileTaskContext:
             self._cleanup()
             self.tracker.failed(error)
             raise
+        finally:
+            print(
+                "[DLC.TASK] "
+                f"event=finish task_id={task_id} "
+                f"state={self.tracker.snapshot.state.value} "
+                f"elapsed={time.monotonic() - started_at:.2f}",
+                flush=True,
+            )
 
     def _cleanup(self) -> None:
+        print(
+            "[DLC.TASK] "
+            f"event=cleanup task_id={self.tracker.snapshot.task_id} "
+            f"staged={self.staged_output_path!r}",
+            flush=True,
+        )
         cleanup_task_artifacts(
-            self.target_path,
+            self.request.target_path,
             self.staged_output_path,
+            self.tracker.snapshot.task_id,
         )
 
 

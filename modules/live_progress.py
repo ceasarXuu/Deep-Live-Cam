@@ -8,7 +8,12 @@ from typing import Callable
 
 from PySide6.QtCore import QThread, Signal
 
-from modules.progress import ProgressStage, ProgressTracker
+from modules.progress import (
+    CancellationToken,
+    ProgressStage,
+    ProgressTracker,
+    TaskCancelled,
+)
 from modules.video_capture import VideoCapturer
 
 
@@ -77,6 +82,7 @@ class LiveProgressReporter:
 class LiveStartupWorker(QThread):
     ready = Signal(object)
     failed = Signal(str)
+    cancelled = Signal()
 
     def __init__(
         self,
@@ -91,17 +97,21 @@ class LiveStartupWorker(QThread):
         self._reporter = reporter
         self._prepare_models = prepare_models
         self._capture_factory = capture_factory
+        self.cancel_token = CancellationToken()
+        self.progress_tracker = reporter.tracker
 
     def run(self) -> None:
         capture = None
         try:
             self._reporter.opening_camera()
+            self.cancel_token.raise_if_cancelled()
             capture = self._capture_factory(self._camera_index)
             if not capture.start(960, 540, 60):
                 message = "Failed to start camera"
                 self._reporter.failed_status(message)
                 self.failed.emit(message)
                 return
+            self.cancel_token.raise_if_cancelled()
             self._reporter.preparing_models()
             if self._prepare_models() is False:
                 message = "Failed to prepare live models"
@@ -109,8 +119,14 @@ class LiveStartupWorker(QThread):
                 self._reporter.failed_status(message)
                 self.failed.emit(message)
                 return
+            self.cancel_token.raise_if_cancelled()
             self._reporter.waiting_for_first_frame()
             self.ready.emit(capture)
+        except TaskCancelled:
+            if capture is not None:
+                capture.release()
+            self._reporter.tracker.cancelled("实时启动已取消")
+            self.cancelled.emit()
         except Exception as error:
             traceback.print_exc()
             if capture is not None:

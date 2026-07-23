@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import time
+from dataclasses import replace
 from typing import Optional
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -63,6 +65,13 @@ class ProgressPanel(QFrame):
         self.setObjectName("progressPanel")
         self._task_id: Optional[str] = None
         self._output_path: Optional[str] = None
+        self._last_snapshot: Optional[ProgressSnapshot] = None
+        self._last_rendered_at = time.monotonic()
+        self._stage_history: list[dict] = []
+        self._elapsed_timer = QTimer(self)
+        self._elapsed_timer.setInterval(1000)
+        self._elapsed_timer.timeout.connect(self._refresh_elapsed)
+        self._elapsed_timer.start()
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 10, 12, 10)
@@ -135,6 +144,33 @@ class ProgressPanel(QFrame):
         if snapshot.task_id != self._task_id:
             self._task_id = snapshot.task_id
             self.recent_status.clear()
+            self._stage_history.clear()
+        if (
+            snapshot.stage is not None
+            and (
+                not self._stage_history
+                or self._stage_history[-1]["stage"] is not snapshot.stage
+            )
+        ):
+            if self._stage_history:
+                self._stage_history[-1]["ended_at"] = (
+                    snapshot.elapsed_seconds
+                )
+            self._stage_history.append(
+                {
+                    "stage": snapshot.stage,
+                    "started_at": snapshot.elapsed_seconds,
+                    "ended_at": None,
+                }
+            )
+        if snapshot.state in {
+            TaskState.CANCELLED,
+            TaskState.FAILED,
+            TaskState.SUCCEEDED,
+        } and self._stage_history:
+            self._stage_history[-1]["ended_at"] = snapshot.elapsed_seconds
+        self._last_snapshot = snapshot
+        self._last_rendered_at = time.monotonic()
         self._output_path = snapshot.output_path
 
         if snapshot.message:
@@ -153,6 +189,24 @@ class ProgressPanel(QFrame):
         )
         self.style().unpolish(self)
         self.style().polish(self)
+
+    def _refresh_elapsed(self) -> None:
+        snapshot = self._last_snapshot
+        if snapshot is None or snapshot.state not in {
+            TaskState.PREPARING,
+            TaskState.RUNNING,
+            TaskState.CANCELLING,
+        }:
+            return
+        refreshed = replace(
+            snapshot,
+            elapsed_seconds=(
+                snapshot.elapsed_seconds
+                + time.monotonic()
+                - self._last_rendered_at
+            ),
+        )
+        self._render_text(refreshed)
 
     def _render_progress(self, snapshot: ProgressSnapshot) -> None:
         if snapshot.state is TaskState.LIVE:
@@ -235,10 +289,30 @@ class ProgressPanel(QFrame):
             metrics.append("正在估算")
         self.metrics_label.setText(" · ".join(metrics))
 
-        stage_detail = stage_name or "未指定阶段"
-        if snapshot.stage_fraction is None:
-            stage_detail += " · 阶段进度不可测"
-        self.stage_details_label.setText(stage_detail)
+        history_lines = []
+        for index, entry in enumerate(self._stage_history):
+            stage = entry["stage"]
+            started_at = entry["started_at"]
+            is_current = index == len(self._stage_history) - 1
+            ended_at = entry["ended_at"]
+            status = (
+                "运行中"
+                if is_current and ended_at is None
+                else "已完成"
+            )
+            duration = max(
+                0.0,
+                (ended_at or snapshot.elapsed_seconds) - started_at,
+            )
+            history_lines.append(
+                f"{STAGE_LABELS.get(stage, stage.value)} · "
+                f"{status} · {_format_duration(duration)}"
+            )
+        if snapshot.stage_fraction is None and history_lines:
+            history_lines[-1] += " · 阶段进度不可测"
+        self.stage_details_label.setText(
+            "\n".join(history_lines) or "未指定阶段"
+        )
 
     def _render_actions(self, snapshot: ProgressSnapshot) -> None:
         active = snapshot.state in {TaskState.PREPARING, TaskState.RUNNING}

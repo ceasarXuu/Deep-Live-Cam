@@ -24,6 +24,34 @@ class _Response:
 
 
 class DownloadProgressTests(unittest.TestCase):
+    def test_truncated_declared_download_is_not_committed(self):
+        from modules import utilities
+
+        response = _Response([b"abc"])
+        response.headers["Content-Length"] = "6"
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            utilities.urllib.request,
+            "urlopen",
+            return_value=response,
+        ):
+            with self.assertRaisesRegex(
+                OSError,
+                "expected 6 bytes, received 3",
+            ):
+                utilities.conditional_download(
+                    directory,
+                    ["https://example.test/model.onnx"],
+                )
+
+            self.assertFalse(
+                os.path.exists(os.path.join(directory, "model.onnx"))
+            )
+            self.assertFalse(
+                os.path.exists(
+                    os.path.join(directory, "model.onnx.partial")
+                )
+            )
+
     def test_download_reports_real_bytes_and_commits_atomically(self):
         from modules import task_runtime, utilities
 

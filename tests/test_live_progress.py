@@ -56,6 +56,30 @@ class LiveProgressReporterTests(unittest.TestCase):
 
 
 class LiveStartupWorkerTests(unittest.TestCase):
+    def test_cancelled_startup_releases_camera_and_is_not_failed(self):
+        from modules.live_progress import LiveStartupWorker
+
+        reporter = Mock()
+        reporter.tracker = ProgressTracker(ProgressPlan.live())
+        capture = Mock()
+        capture.start.return_value = True
+        worker = LiveStartupWorker(
+            camera_index=0,
+            reporter=reporter,
+            prepare_models=Mock(return_value=True),
+            capture_factory=Mock(return_value=capture),
+        )
+        worker.cancel_token.request_cancel()
+        cancelled = Mock()
+        worker.cancelled.connect(cancelled)
+
+        worker.run()
+
+        self.assertEqual(
+            reporter.tracker.snapshot.state,
+            TaskState.CANCELLED,
+        )
+        cancelled.assert_called_once_with()
     def test_worker_opens_camera_then_prepares_models(self):
         from modules.live_progress import LiveStartupWorker
 

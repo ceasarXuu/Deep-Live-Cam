@@ -29,4 +29,4 @@ def current() -> tuple[
     ProgressTracker | None,
     CancellationToken | None,
 ]:
-    return getattr(_RUNTIME, "context", (None, None))
+    return getattr(_RUNTIME, "context", None) or (None, None)

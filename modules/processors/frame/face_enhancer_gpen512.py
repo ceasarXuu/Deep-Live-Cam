@@ -116,14 +116,16 @@ def process_frames(
             progress.update(1)
 
 
-def process_image(source_path: str | None, target_path: str, output_path: str) -> None:
+def process_image(source_path: str | None, target_path: str, output_path: str) -> bool:
     target_frame = imread_unicode(target_path)
     if target_frame is None:
         print(f"{NAME}: Error: Failed to read target image {target_path}")
-        return
+        return False
     result_frame = process_frame(None, target_frame)
-    imwrite_unicode(output_path, result_frame)
-    print(f"{NAME}: Enhanced image saved to {output_path}")
+    written = imwrite_unicode(output_path, result_frame)
+    if written:
+        print(f"{NAME}: Enhanced image saved to {output_path}")
+    return written
 
 
 def process_video(

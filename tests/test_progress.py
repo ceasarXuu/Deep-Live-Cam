@@ -1,6 +1,13 @@
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
+from modules.progress import (
+    ProgressPlan,
+    ProgressStage,
+    ProgressTracker,
+    TaskState,
+)
+
 
 class FakeClock:
     def __init__(self):
@@ -70,6 +77,47 @@ class ProgressPlanTests(unittest.TestCase):
 
 
 class ProgressTrackerTests(unittest.TestCase):
+    def test_terminal_state_rejects_late_success_and_stage_updates(self):
+        tracker = ProgressTracker(ProgressPlan.image(False))
+        tracker.start_stage(ProgressStage.PREPARE)
+        tracker.cancelled("cancelled")
+
+        tracker.succeeded(message="late success")
+        tracker.start_stage(ProgressStage.SWAP)
+
+        self.assertEqual(tracker.snapshot.state, TaskState.CANCELLED)
+        self.assertEqual(tracker.snapshot.message, "cancelled")
+
+    def test_cancelling_state_cannot_return_to_running(self):
+        tracker = ProgressTracker(ProgressPlan.video(False, False))
+        tracker.start_stage(ProgressStage.SWAP)
+        tracker.cancelling("stopping")
+
+        tracker.start_stage(ProgressStage.ENCODE)
+
+        self.assertEqual(tracker.snapshot.state, TaskState.CANCELLING)
+        self.assertEqual(tracker.snapshot.stage, ProgressStage.SWAP)
+
+    def test_live_stop_rejects_late_frame_metric(self):
+        tracker = ProgressTracker(ProgressPlan.live())
+        tracker.live(
+            fps=10,
+            frame_time_ms=100,
+            dropped_frames=0,
+            performance_limited=False,
+        )
+        tracker.idle("stopped")
+
+        tracker.live(
+            fps=12,
+            frame_time_ms=80,
+            dropped_frames=1,
+            performance_limited=False,
+        )
+
+        self.assertEqual(tracker.snapshot.state, TaskState.IDLE)
+        self.assertEqual(tracker.snapshot.message, "stopped")
+
     def test_auxiliary_download_reports_bytes_without_changing_overall(self):
         from modules.progress import (
             ProgressPlan,

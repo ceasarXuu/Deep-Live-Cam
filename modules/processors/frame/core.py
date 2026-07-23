@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import importlib
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from types import ModuleType
 from typing import Any, List, Callable
@@ -125,10 +126,7 @@ def multi_process_frame(
             
             # Wait for batch to complete before starting next batch
             for future in futures:
-                try:
-                    future.result()
-                except Exception as e:
-                    print(f"Error processing frame: {e}")
+                future.result()
 
 
 def process_video(
@@ -472,7 +470,8 @@ def _run_pipe_pipeline(
         return False
     except Exception as e:
         print(f"[DLC.CORE] In-memory processing error: {e}")
-        return False
+        traceback.print_exc()
+        raise
     finally:
         if detect_executor is not None:
             detect_executor.shutdown(wait=True, cancel_futures=True)

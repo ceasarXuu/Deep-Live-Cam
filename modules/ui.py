@@ -82,6 +82,7 @@ from modules.progress import (
 from modules.progress_ui import ProgressPanel
 from modules.preview_progress import PreviewWorker, process_preview_frame
 from modules.processors.frame.core import get_frame_processors_modules
+from modules.task_request import FileTaskRequest
 from modules.utilities import (
     has_image_extension,
     is_image,
@@ -495,9 +496,15 @@ class _StartWorker(QThread):
     failed = Signal(str)
     progressChanged = Signal(object)
 
-    def __init__(self, start_cb: Callable, progress_plan: ProgressPlan):
+    def __init__(
+        self,
+        start_cb: Callable,
+        progress_plan: ProgressPlan,
+        task_request: FileTaskRequest | None = None,
+    ):
         super().__init__()
         self._start_cb = start_cb
+        self.task_request = task_request
         self.cancel_token = CancellationToken()
         self.progress_tracker = ProgressTracker(
             progress_plan,
@@ -507,10 +514,13 @@ class _StartWorker(QThread):
     def run(self) -> None:
         print("[DLC.UI] processing_worker event=start")
         try:
-            self._start_cb(
-                progress_tracker=self.progress_tracker,
-                cancel_token=self.cancel_token,
-            )
+            kwargs = {
+                "progress_tracker": self.progress_tracker,
+                "cancel_token": self.cancel_token,
+            }
+            if self.task_request is not None:
+                kwargs["task_request"] = self.task_request
+            self._start_cb(**kwargs)
         except TaskCancelled:
             self.progress_tracker.cancelled("处理已安全取消")
         except Exception as error:
@@ -529,6 +539,7 @@ class MainWindow(QMainWindow):
         self._destroy_cb = destroy_cb
         self._start_worker: Optional[_StartWorker] = None
         self._preview_worker: Optional[PreviewWorker] = None
+        self._map_worker: Optional[PreviewWorker] = None
         self._pending_preview_frame: Optional[int] = None
         self._active_task_id: Optional[str] = None
         self._live_start_worker: Optional[LiveStartupWorker] = None
@@ -536,6 +547,7 @@ class MainWindow(QMainWindow):
         self._last_task_kind = "file"
         self._last_live_camera_index: Optional[int] = None
         self._last_preview_frame = 0
+        self._last_file_request: Optional[FileTaskRequest] = None
 
         self.setWindowTitle(
             f"{modules.metadata.name} {modules.metadata.version} {modules.metadata.edition}"
@@ -553,16 +565,19 @@ class MainWindow(QMainWindow):
         layout.addLayout(self._build_image_row())
 
         # Options grid
-        layout.addWidget(self._build_options_card())
+        self.options_card = self._build_options_card()
+        layout.addWidget(self.options_card)
 
         # Sliders card
-        layout.addWidget(self._build_sliders_card())
+        self.sliders_card = self._build_sliders_card()
+        layout.addWidget(self.sliders_card)
 
         # Action buttons
         layout.addLayout(self._build_action_row())
 
         # Camera selection
-        layout.addWidget(self._build_camera_card())
+        self.camera_card = self._build_camera_card()
+        layout.addWidget(self.camera_card)
 
         self.progress_panel = ProgressPanel()
         self.progress_panel.hide()
@@ -951,19 +966,59 @@ class MainWindow(QMainWindow):
             update_status("Please complete pop-up or close it.")
             return
         if modules.globals.map_faces:
-            modules.globals.source_target_map = []
-            if is_image(modules.globals.target_path):
-                update_status("Getting unique faces")
-                get_unique_faces_from_target_image()
-            elif is_video(modules.globals.target_path):
-                update_status("Getting unique faces")
-                get_unique_faces_from_target_video()
-            if modules.globals.source_target_map:
-                _open_mapper_dialog(self._start_cb, modules.globals.source_target_map)
-            else:
-                update_status("No faces found in target")
+            self._begin_map_analysis()
         else:
             self._select_output_and_start()
+
+    def _begin_map_analysis(self) -> None:
+        if self._map_worker is not None and self._map_worker.isRunning():
+            update_status("Face mapping analysis is already running")
+            return
+
+        def analyse(*, progress_tracker, cancel_token):
+            modules.globals.source_target_map = []
+            if is_image(modules.globals.target_path):
+                get_unique_faces_from_target_image(
+                    progress_tracker,
+                    cancel_token,
+                )
+            elif is_video(modules.globals.target_path):
+                get_unique_faces_from_target_video(
+                    progress_tracker,
+                    cancel_token,
+                )
+            cancel_token.raise_if_cancelled()
+            if not modules.globals.source_target_map:
+                progress_tracker.failed_status(
+                    "No faces found in target"
+                )
+                return None
+            return list(modules.globals.source_target_map)
+
+        self._set_file_controls_enabled(False)
+        self._last_task_kind = "mapping"
+        self._map_worker = PreviewWorker(
+            analyse,
+            ProgressPlan.mapping(),
+            false_status="No faces found in target",
+        )
+        self._active_task_id = (
+            self._map_worker.progress_tracker.snapshot.task_id
+        )
+        self._map_worker.progressChanged.connect(
+            self._on_progress_changed
+        )
+        self._map_worker.frameReady.connect(self._on_map_analysis_ready)
+        self._map_worker.failed.connect(update_status)
+        self._map_worker.finished.connect(self._on_map_analysis_finished)
+        self._map_worker.start()
+
+    def _on_map_analysis_ready(self, mappings) -> None:
+        _open_mapper_dialog(self._start_cb, mappings)
+
+    def _on_map_analysis_finished(self) -> None:
+        self._map_worker = None
+        self._set_file_controls_enabled(True)
 
     def _select_output_and_start(self) -> None:
         global _RECENT_OUTPUT_DIR
@@ -986,7 +1041,10 @@ class MainWindow(QMainWindow):
             _RECENT_OUTPUT_DIR = os.path.dirname(path)
             self._begin_processing()
 
-    def _begin_processing(self) -> None:
+    def _begin_processing(
+        self,
+        task_request: FileTaskRequest | None = None,
+    ) -> None:
         if self._start_worker is not None and self._start_worker.isRunning():
             update_status("Processing is already running")
             return
@@ -1003,12 +1061,14 @@ class MainWindow(QMainWindow):
         ):
             update_status("Live processing is already running")
             return
-        self.btn_start.setEnabled(False)
-        self.btn_live.setEnabled(False)
+        request = task_request or FileTaskRequest.capture()
+        self._last_file_request = request
+        self._set_file_controls_enabled(False)
         self._last_task_kind = "file"
         self._start_worker = _StartWorker(
             self._start_cb,
-            self._make_progress_plan(),
+            self._make_progress_plan(request),
+            request,
         )
         self._active_task_id = (
             self._start_worker.progress_tracker.snapshot.task_id
@@ -1020,17 +1080,36 @@ class MainWindow(QMainWindow):
         self._start_worker.finished.connect(self._on_start_finished)
         self._start_worker.start()
 
-    def _make_progress_plan(self) -> ProgressPlan:
+    @staticmethod
+    def _make_progress_plan(
+        request: FileTaskRequest | None = None,
+    ) -> ProgressPlan:
+        request = request or FileTaskRequest.capture()
         enhancer_enabled = any(
             name.startswith("face_enhancer")
-            for name in modules.globals.frame_processors
+            for name in request.frame_processors
         )
-        if has_image_extension(modules.globals.target_path or ""):
+        if has_image_extension(request.target_path):
             return ProgressPlan.image(enhancer_enabled=enhancer_enabled)
         return ProgressPlan.video(
             enhancer_enabled=enhancer_enabled,
-            audio_enabled=modules.globals.keep_audio,
+            audio_enabled=request.keep_audio,
         )
+
+    def _set_file_controls_enabled(self, enabled: bool) -> None:
+        for widget in (
+            self.btn_select_source,
+            self.btn_random_face,
+            self.btn_swap,
+            self.btn_select_target,
+            self.options_card,
+            self.sliders_card,
+            self.btn_preview,
+            self.camera_card,
+        ):
+            widget.setEnabled(enabled)
+        self.btn_start.setEnabled(enabled)
+        self.btn_live.setEnabled(enabled)
 
     def _on_progress_changed(self, snapshot: ProgressSnapshot) -> None:
         if snapshot.task_id != self._active_task_id:
@@ -1047,6 +1126,10 @@ class MainWindow(QMainWindow):
         worker = self._start_worker
         if worker is None or not worker.isRunning():
             worker = self._preview_worker
+        if worker is None or not worker.isRunning():
+            worker = self._map_worker
+        if worker is None or not worker.isRunning():
+            worker = self._live_start_worker
         if worker is None or not worker.cancel_token.request_cancel():
             return
         worker.progress_tracker.cancelling("等待当前步骤安全停止")
@@ -1061,7 +1144,7 @@ class MainWindow(QMainWindow):
         if self._last_task_kind == "preview":
             self._begin_preview(self._last_preview_frame)
             return
-        self._begin_processing()
+        self._begin_processing(self._last_file_request)
 
     @staticmethod
     def _open_output_path(path: str) -> None:
@@ -1072,8 +1155,7 @@ class MainWindow(QMainWindow):
         update_status(f"Processing failed: {message}")
 
     def _on_start_finished(self) -> None:
-        self.btn_start.setEnabled(True)
-        self.btn_live.setEnabled(True)
+        self._set_file_controls_enabled(True)
         self._start_worker = None
 
     def _on_toggle_preview(self) -> None:
@@ -1236,6 +1318,9 @@ class MainWindow(QMainWindow):
         )
         self._live_start_worker.ready.connect(self._on_live_ready)
         self._live_start_worker.failed.connect(self._on_live_failed)
+        self._live_start_worker.cancelled.connect(
+            self._on_live_cancelled
+        )
         self._live_start_worker.start()
 
     @staticmethod
@@ -1260,6 +1345,10 @@ class MainWindow(QMainWindow):
 
     def _on_live_failed(self, message: str) -> None:
         update_status(message)
+        self.btn_live.setEnabled(True)
+        self.btn_start.setEnabled(True)
+
+    def _on_live_cancelled(self) -> None:
         self.btn_live.setEnabled(True)
         self.btn_start.setEnabled(True)
 
@@ -1366,6 +1455,8 @@ class _CaptureWorker(QThread):
 class _ProcessingWorker(QThread):
     """Pulls raw frames, runs detect/swap/enhance, pushes processed frames."""
 
+    failed = Signal(str)
+
     def __init__(
         self,
         capture_queue,
@@ -1382,6 +1473,15 @@ class _ProcessingWorker(QThread):
         self._progress_reporter = progress_reporter
 
     def run(self) -> None:
+        try:
+            self._run_processing()
+        except Exception as error:
+            traceback.print_exc()
+            self._stop.set()
+            self._progress_reporter.failed(error)
+            self.failed.emit(str(error))
+
+    def _run_processing(self) -> None:
         frame_processors = get_frame_processors_modules(modules.globals.frame_processors)
         source_image = None
         last_source_path = None
@@ -1561,6 +1661,7 @@ class WebcamPreviewWindow(QWidget):
             camera_fps,
             self._progress_reporter,
         )
+        self._processing_worker.failed.connect(update_status)
         self._capture_worker.start()
         self._processing_worker.start()
 
@@ -1589,7 +1690,7 @@ class WebcamPreviewWindow(QWidget):
             pass
         for worker in (self._capture_worker, self._processing_worker):
             try:
-                worker.wait(2000)
+                worker.wait()
             except Exception:
                 pass
         try:

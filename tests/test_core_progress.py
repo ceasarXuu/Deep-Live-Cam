@@ -5,6 +5,9 @@ import types
 import unittest
 from unittest.mock import patch
 
+import cv2
+import numpy as np
+
 from modules.progress import (
     CancellationToken,
     ProgressPlan,
@@ -32,15 +35,14 @@ class CoreProgressContractTests(unittest.TestCase):
             NAME="FACE-SWAPPER",
             pre_check=lambda: True,
             pre_start=lambda: True,
-            process_image=lambda *_args: None,
+            process_image=lambda *_args: True,
         )
         with tempfile.TemporaryDirectory() as directory:
             source_path = os.path.join(directory, "source.png")
             target_path = os.path.join(directory, "target.png")
             output_path = os.path.join(directory, "output.png")
             for path in (source_path, target_path):
-                with open(path, "wb") as file:
-                    file.write(b"image")
+                cv2.imwrite(path, np.zeros((8, 8, 3), dtype=np.uint8))
             tracker = ProgressTracker(
                 ProgressPlan.image(enhancer_enabled=False),
                 publish=lambda snapshot: stages.append(snapshot.stage),
@@ -65,6 +67,79 @@ class CoreProgressContractTests(unittest.TestCase):
         self.assertIn(ProgressStage.VERIFY, stages)
         self.assertEqual(tracker.snapshot.state, TaskState.SUCCEEDED)
         self.assertEqual(tracker.snapshot.output_path, output_path)
+
+    def test_nsfw_image_uses_explicit_terminal_status(self):
+        from modules import core
+
+        processor = types.SimpleNamespace(
+            NAME="FACE-SWAPPER",
+            pre_check=lambda: True,
+            pre_start=lambda: True,
+        )
+        tracker = ProgressTracker(ProgressPlan.image(False))
+        with patch.multiple(
+            core.modules.globals,
+            source_path="/tmp/source.png",
+            target_path="/tmp/target.png",
+            output_path="/tmp/output.png",
+            frame_processors=["face_swapper"],
+            nsfw_filter=True,
+        ), patch.object(
+            core, "get_frame_processors_modules", return_value=[processor]
+        ), patch.object(
+            core.ui, "check_and_ignore_nsfw", return_value=True
+        ):
+            core.start(tracker, CancellationToken())
+
+        self.assertEqual(tracker.snapshot.state, TaskState.FAILED)
+        self.assertIsNone(tracker.snapshot.error_type)
+        self.assertEqual(
+            tracker.snapshot.error_message,
+            "Processing ignored!",
+        )
+
+    def test_processor_false_does_not_replace_existing_output(self):
+        from modules import core
+
+        processor = types.SimpleNamespace(
+            NAME="FACE-SWAPPER",
+            pre_check=lambda: True,
+            pre_start=lambda: True,
+            process_image=lambda *_args: False,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = os.path.join(directory, "source.png")
+            target_path = os.path.join(directory, "target.png")
+            output_path = os.path.join(directory, "output.png")
+            cv2.imwrite(
+                source_path,
+                np.zeros((8, 8, 3), dtype=np.uint8),
+            )
+            cv2.imwrite(
+                target_path,
+                np.zeros((8, 8, 3), dtype=np.uint8),
+            )
+            with open(output_path, "wb") as output:
+                output.write(b"existing-output")
+            tracker = ProgressTracker(ProgressPlan.image(False))
+
+            with patch.multiple(
+                core.modules.globals,
+                source_path=source_path,
+                target_path=target_path,
+                output_path=output_path,
+                frame_processors=["face_swapper"],
+                nsfw_filter=False,
+            ), patch.object(
+                core,
+                "get_frame_processors_modules",
+                return_value=[processor],
+            ):
+                core.start(tracker, CancellationToken())
+
+            with open(output_path, "rb") as output:
+                self.assertEqual(output.read(), b"existing-output")
+        self.assertEqual(tracker.snapshot.state, TaskState.FAILED)
 
     def test_video_cancellation_does_not_enter_disk_fallback_or_commit(self):
         from modules import core

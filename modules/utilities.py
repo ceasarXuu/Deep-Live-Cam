@@ -9,6 +9,7 @@ import urllib
 from pathlib import Path
 from typing import List, Any
 from tqdm import tqdm
+import cv2
 
 import modules.globals
 
@@ -220,6 +221,19 @@ def get_temp_frame_paths(target_path: str) -> List[str]:
 def get_temp_directory_path(target_path: str) -> str:
     target_name, _ = os.path.splitext(os.path.basename(target_path))
     target_directory_path = os.path.dirname(target_path)
+    try:
+        from modules.task_runtime import current
+
+        tracker, _ = current()
+    except ImportError:
+        tracker = None
+    if tracker is not None:
+        safe_task_id = "".join(
+            character
+            for character in tracker.snapshot.task_id
+            if character.isalnum() or character in {"-", "_"}
+        )
+        target_name = f"{target_name}-{safe_task_id}"
     return os.path.join(target_directory_path, TEMP_DIRECTORY, target_name)
 
 
@@ -251,11 +265,28 @@ def commit_staged_output(staged_path: str, output_path: str) -> None:
     os.replace(staged_path, output_path)
 
 
-def cleanup_task_artifacts(target_path: str, staged_path: str) -> None:
+def cleanup_task_artifacts(
+    target_path: str,
+    staged_path: str,
+    task_id: str | None = None,
+) -> None:
     """Remove only temporary files owned by the current processing task."""
     if staged_path and os.path.isfile(staged_path):
         os.remove(staged_path)
-    temp_directory_path = get_temp_directory_path(target_path)
+    if task_id:
+        target_name, _ = os.path.splitext(os.path.basename(target_path))
+        safe_task_id = "".join(
+            character
+            for character in task_id
+            if character.isalnum() or character in {"-", "_"}
+        )
+        temp_directory_path = os.path.join(
+            os.path.dirname(target_path),
+            TEMP_DIRECTORY,
+            f"{target_name}-{safe_task_id}",
+        )
+    else:
+        temp_directory_path = get_temp_directory_path(target_path)
     parent_directory_path = os.path.dirname(temp_directory_path)
     if os.path.isdir(temp_directory_path):
         shutil.rmtree(temp_directory_path)
@@ -315,6 +346,16 @@ def is_video(video_path: str) -> bool:
     return False
 
 
+def is_decodable_video(video_path: str) -> bool:
+    if not is_video(video_path):
+        return False
+    capture = cv2.VideoCapture(video_path)
+    try:
+        return capture.isOpened() and capture.read()[0]
+    finally:
+        capture.release()
+
+
 def conditional_download(download_directory_path: str, urls: List[str]) -> None:
     from modules.progress import ProgressStage
     from modules.task_runtime import current
@@ -367,6 +408,11 @@ def conditional_download(download_directory_path: str, urls: List[str]) -> None:
                                 completed,
                                 total=total or None,
                             )
+                if total and completed != total:
+                    raise IOError(
+                        "Incomplete model download: "
+                        f"expected {total} bytes, received {completed}"
+                    )
                 os.replace(partial_path, download_file_path)
                 if progress_tracker is not None:
                     progress_tracker.complete_auxiliary_stage(

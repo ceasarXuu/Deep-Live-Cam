@@ -1,11 +1,10 @@
 import os
 import sys
-# single thread doubles cuda performance - needs to be set before torch import
 if any(arg.startswith('--execution-provider') for arg in sys.argv):
     os.environ['OMP_NUM_THREADS'] = '6'
-# reduce tensorflow log level
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 import warnings
+from functools import partial
 from typing import List
 import platform
 import signal
@@ -22,10 +21,10 @@ try:
     HAS_TENSORFLOW = True
 except ImportError:
     HAS_TENSORFLOW = False
-
 import modules.globals
 import modules.metadata
 import modules.ui as ui
+from modules import imread_unicode
 from modules.file_task import (
     FileTaskContext,
     prepare_file_processors,
@@ -35,6 +34,7 @@ from modules.progress import (
     ProgressStage,
     ProgressTracker,
 )
+from modules.task_request import FileTaskRequest
 from modules.processors.frame.core import get_frame_processors_modules, process_video_in_memory
 from modules.utilities import (
     clean_temp,
@@ -45,8 +45,7 @@ from modules.utilities import (
     extract_frames,
     get_temp_frame_paths,
     has_image_extension,
-    is_image,
-    is_video,
+    is_decodable_video,
     move_temp,
     normalize_output_path,
     restore_audio,
@@ -54,7 +53,6 @@ from modules.utilities import (
 
 if HAS_TORCH and 'ROCMExecutionProvider' in modules.globals.execution_providers:
     del torch
-
 warnings.filterwarnings('ignore', category=FutureWarning, module='insightface')
 if HAS_TORCH:
     warnings.filterwarnings('ignore', category=UserWarning, module='torchvision')
@@ -84,7 +82,6 @@ def parse_args() -> None:
     program.add_argument('--execution-threads', help='number of execution threads', dest='execution_threads', type=int, default=None)
     program.add_argument('-v', '--version', action='version', version=f'{modules.metadata.name} {modules.metadata.version}')
 
-    # register deprecated args
     program.add_argument('-f', '--face', help=argparse.SUPPRESS, dest='source_path_deprecated')
     program.add_argument('--cpu-cores', help=argparse.SUPPRESS, dest='cpu_cores_deprecated', type=int)
     program.add_argument('--gpu-vendor', help=argparse.SUPPRESS, dest='gpu_vendor_deprecated')
@@ -119,7 +116,6 @@ def parse_args() -> None:
     if modules.globals.execution_threads is None:
         modules.globals.execution_threads = suggest_execution_threads()
 
-    #for ENHANCER tumblers:
     for enhancer_key in ('face_enhancer', 'face_enhancer_gpen256', 'face_enhancer_gpen512'):
         modules.globals.fp_ui[enhancer_key] = enhancer_key in args.frame_processor
 
@@ -174,12 +170,8 @@ def suggest_execution_providers() -> List[str]:
 
 
 def suggest_execution_threads() -> int:
-    """Suggest optimal thread count based on hardware and execution provider."""
     import os
-    
-    # Get CPU count
     cpu_count = os.cpu_count() or 4
-    
     if 'DmlExecutionProvider' in modules.globals.execution_providers:
         return 1
     if 'ROCMExecutionProvider' in modules.globals.execution_providers:
@@ -188,18 +180,14 @@ def suggest_execution_threads() -> int:
         return 2
     if 'OpenVINOExecutionProvider' in modules.globals.execution_providers:
         return 1
-    
-    # For CPU execution, use most cores but leave some for system
     return max(4, min(cpu_count - 2, 16))
 
 
 def limit_resources() -> None:
-    # prevent tensorflow memory leak
     if HAS_TENSORFLOW:
         gpus = tensorflow.config.experimental.list_physical_devices('GPU')
         for gpu in gpus:
             tensorflow.config.experimental.set_memory_growth(gpu, True)
-    # limit memory usage
     if modules.globals.max_memory:
         memory = modules.globals.max_memory * 1024 ** 3
         if platform.system().lower() == 'windows':
@@ -257,22 +245,25 @@ def update_status(message: str, scope: str = 'DLC.CORE') -> None:
 def start(
     progress_tracker: ProgressTracker | None = None,
     cancel_token: CancellationToken | None = None,
+    task_request: FileTaskRequest | None = None,
 ) -> None:
+    request = task_request or FileTaskRequest.capture()
     context = FileTaskContext.create(
-        target_path=modules.globals.target_path,
-        output_path=modules.globals.output_path,
-        frame_processors=modules.globals.frame_processors,
-        audio_enabled=modules.globals.keep_audio,
+        request=request,
         tracker=progress_tracker,
         cancel_token=cancel_token,
     )
-    context.execute(_start_processing)
+    context.execute(
+        partial(_start_processing, task_request=request)
+    )
 
 
 def _start_processing(
     progress_tracker: ProgressTracker,
     cancel_token: CancellationToken,
     staged_output_path: str,
+    *,
+    task_request: FileTaskRequest,
 ) -> None:
     """Start processing with performance monitoring."""
     import time
@@ -292,6 +283,7 @@ def _start_processing(
     
     if has_image_extension(modules.globals.target_path):
         if modules.globals.nsfw_filter and ui.check_and_ignore_nsfw(modules.globals.target_path, destroy):
+            progress_tracker.failed_status("Processing ignored!")
             return
         shutil.copy2(
             modules.globals.target_path,
@@ -309,12 +301,17 @@ def _start_processing(
             )
             cancel_token.raise_if_cancelled()
             update_status('Progressing...', frame_processor.NAME)
-            frame_processor.process_image(
+            processed = frame_processor.process_image(
                 modules.globals.source_path,
                 staged_output_path,
                 staged_output_path,
             )
             cancel_token.raise_if_cancelled()
+            if processed is not True:
+                message = f"{frame_processor.NAME} 处理失败"
+                update_status(message)
+                progress_tracker.failed_status(message)
+                return
             progress_tracker.complete_stage(
                 f"{frame_processor.NAME} 已完成"
             )
@@ -323,7 +320,7 @@ def _start_processing(
             ProgressStage.VERIFY,
             message="校验图片输出",
         )
-        if is_image(staged_output_path):
+        if imread_unicode(staged_output_path) is not None:
             elapsed = time.time() - start_time
             cancel_token.raise_if_cancelled()
             commit_staged_output(
@@ -343,6 +340,7 @@ def _start_processing(
         return
     
     if modules.globals.nsfw_filter and ui.check_and_ignore_nsfw(modules.globals.target_path, destroy):
+        progress_tracker.failed_status("Processing ignored!")
         return
 
     if modules.globals.keep_fps:
@@ -382,7 +380,11 @@ def _start_processing(
             extract_frames(modules.globals.target_path)
         extraction_time = time.time() - extraction_start
 
-        temp_frame_paths = get_temp_frame_paths(modules.globals.target_path)
+        temp_frame_paths = (
+            list(task_request.mapped_frame_paths)
+            if task_request.map_faces
+            else get_temp_frame_paths(modules.globals.target_path)
+        )
         total_frames = len(temp_frame_paths)
         update_status(f'Processing {total_frames} frames with {modules.globals.execution_threads} threads...')
 
@@ -460,7 +462,7 @@ def _start_processing(
         ProgressStage.VERIFY,
         message="校验视频输出",
     )
-    if is_video(staged_output_path):
+    if is_decodable_video(staged_output_path):
         cancel_token.raise_if_cancelled()
         commit_staged_output(
             staged_output_path,

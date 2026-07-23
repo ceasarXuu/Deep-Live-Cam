@@ -9,6 +9,7 @@ from modules import imread_unicode, imwrite_unicode
 from tqdm import tqdm
 from modules.typing import Frame
 from modules.cluster_analysis import find_cluster_centroids, find_closest_centroid
+from modules.progress import ProgressStage
 from modules.utilities import get_temp_directory_path, create_temp, extract_frames, clean_temp, get_temp_frame_paths
 from pathlib import Path
 
@@ -261,8 +262,18 @@ def add_blank_map() -> Any:
     except ValueError:
         return None
     
-def get_unique_faces_from_target_image() -> Any:
+def get_unique_faces_from_target_image(
+    progress_tracker=None,
+    cancel_token=None,
+) -> Any:
     try:
+        if progress_tracker is not None:
+            progress_tracker.start_stage(
+                ProgressStage.DETECT,
+                message="检测目标图片中的人脸",
+            )
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
         modules.globals.source_target_map = []
         target_frame = imread_unicode(modules.globals.target_path)
         many_faces = get_many_faces(target_frame)
@@ -271,6 +282,8 @@ def get_unique_faces_from_target_image() -> Any:
         i = 0
 
         for face in many_faces:
+            if cancel_token is not None:
+                cancel_token.raise_if_cancelled()
             x_min, y_min, x_max, y_max = face['bbox']
             modules.globals.source_target_map.append({
                 'id' : i, 
@@ -280,26 +293,51 @@ def get_unique_faces_from_target_image() -> Any:
                             }
                 })
             i = i + 1
+        if progress_tracker is not None:
+            progress_tracker.complete_stage("目标人脸检测完成")
     except ValueError:
         return None
     
     
-def get_unique_faces_from_target_video() -> Any:
+def get_unique_faces_from_target_video(
+    progress_tracker=None,
+    cancel_token=None,
+) -> Any:
     try:
         modules.globals.source_target_map = []
         frame_face_embeddings = []
         face_embeddings = []
     
         print('Creating temp resources...')
+        if progress_tracker is not None:
+            progress_tracker.start_stage(
+                ProgressStage.PREPARE,
+                message="提取视频帧",
+            )
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
         clean_temp(modules.globals.target_path)
         create_temp(modules.globals.target_path)
         print('Extracting frames...')
         extract_frames(modules.globals.target_path)
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
+        if progress_tracker is not None:
+            progress_tracker.complete_stage("视频帧提取完成")
 
         temp_frame_paths = get_temp_frame_paths(modules.globals.target_path)
+        if progress_tracker is not None:
+            progress_tracker.start_stage(
+                ProgressStage.DETECT,
+                total=len(temp_frame_paths),
+                unit="帧",
+                message="分析视频人脸",
+            )
 
         i = 0
         for temp_frame_path in tqdm(temp_frame_paths, desc="Extracting face embeddings from frames"):
+            if cancel_token is not None:
+                cancel_token.raise_if_cancelled()
             temp_frame = imread_unicode(temp_frame_path)
             many_faces = get_many_faces(temp_frame)
             if many_faces is None:
@@ -310,6 +348,8 @@ def get_unique_faces_from_target_video() -> Any:
             
             frame_face_embeddings.append({'frame': i, 'faces': many_faces, 'location': temp_frame_path})
             i += 1
+            if progress_tracker is not None:
+                progress_tracker.update(i)
 
         centroids = find_cluster_centroids(face_embeddings)
 
@@ -331,6 +371,8 @@ def get_unique_faces_from_target_video() -> Any:
 
         # dump_faces(centroids, frame_face_embeddings)
         default_target_face()
+        if progress_tracker is not None:
+            progress_tracker.complete_stage("视频人脸分析完成")
     except ValueError:
         return None
     
