@@ -1,4 +1,5 @@
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 
 class FakeClock:
@@ -131,6 +132,56 @@ class ProgressTrackerTests(unittest.TestCase):
 
         self.assertEqual(first.task_id, "task-123")
         self.assertEqual(second.task_id, "task-123")
+
+
+class CancellationTests(unittest.TestCase):
+    def test_cancel_request_is_idempotent(self):
+        from modules.progress import CancellationToken
+
+        token = CancellationToken()
+
+        self.assertTrue(token.request_cancel())
+        self.assertFalse(token.request_cancel())
+        self.assertTrue(token.is_cancelled)
+
+    def test_only_one_concurrent_cancel_request_wins(self):
+        from modules.progress import CancellationToken
+
+        token = CancellationToken()
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            results = list(executor.map(lambda _index: token.request_cancel(), range(20)))
+
+        self.assertEqual(results.count(True), 1)
+        self.assertEqual(results.count(False), 19)
+
+    def test_raise_if_cancelled_uses_control_flow_exception(self):
+        from modules.progress import CancellationToken, TaskCancelled
+
+        token = CancellationToken()
+        token.request_cancel()
+
+        with self.assertRaises(TaskCancelled):
+            token.raise_if_cancelled()
+
+    def test_cancelled_tracker_does_not_report_failure(self):
+        from modules.progress import (
+            ProgressPlan,
+            ProgressStage,
+            ProgressTracker,
+            TaskState,
+        )
+
+        tracker = ProgressTracker(ProgressPlan.video())
+        tracker.start_stage(ProgressStage.SWAP, total=100, unit="frame")
+
+        tracker.cancelling()
+        self.assertEqual(tracker.snapshot.state, TaskState.CANCELLING)
+        tracker.cancelled()
+
+        self.assertEqual(tracker.snapshot.state, TaskState.CANCELLED)
+        self.assertIsNone(tracker.snapshot.error_type)
+        self.assertIsNone(tracker.snapshot.error_message)
+        self.assertIsNone(tracker.snapshot.eta_seconds)
 
 
 if __name__ == "__main__":

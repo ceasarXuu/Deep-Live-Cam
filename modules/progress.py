@@ -7,6 +7,7 @@ calculates trustworthy progress snapshots from explicit stage and unit data.
 from __future__ import annotations
 
 import time
+import threading
 import uuid
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -36,6 +37,31 @@ class ProgressStage(str, Enum):
     VERIFY = "verify"
     LIVE_START = "live_start"
     LIVE_RUNNING = "live_running"
+
+
+class TaskCancelled(BaseException):
+    """Internal control flow for cooperative cancellation, not a task error."""
+
+
+class CancellationToken:
+    def __init__(self):
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def request_cancel(self) -> bool:
+        with self._lock:
+            if self._event.is_set():
+                return False
+            self._event.set()
+            return True
+
+    def raise_if_cancelled(self) -> None:
+        if self._event.is_set():
+            raise TaskCancelled()
 
 
 @dataclass(frozen=True)
@@ -280,6 +306,24 @@ class ProgressTracker:
             eta_seconds=None,
             error_type=type(error).__name__,
             error_message=str(error),
+        )
+
+    def cancelling(self, message: str = "") -> ProgressSnapshot:
+        return self._set_snapshot(
+            state=TaskState.CANCELLING,
+            message=message or self._snapshot.message,
+            units_per_second=None,
+            eta_seconds=None,
+        )
+
+    def cancelled(self, message: str = "") -> ProgressSnapshot:
+        return self._set_snapshot(
+            state=TaskState.CANCELLED,
+            message=message or self._snapshot.message,
+            units_per_second=None,
+            eta_seconds=None,
+            error_type=None,
+            error_message=None,
         )
 
     def _set_snapshot(self, **changes) -> ProgressSnapshot:
