@@ -1,6 +1,6 @@
 # PRD：详细处理进度
 
-- Status: Ready for implementation
+- Status: Implemented; real-camera validation pending permission/device
 - Created: 2026-07-24
 - Updated: 2026-07-24
 - Owner / requester: zhangxu
@@ -19,7 +19,7 @@
   - 进度层只观察当前程序提供的状态、返回值和异常，不重新包装业务错误。
 - Must-confirm before implementation:
   - 无产品层阻塞项；实现阶段需核对每个现有处理接口能够提供的真实进度粒度。
-- Status reason: 核心范围、交互、状态规则、取消、错误边界和验收标准均已确认。
+- Status reason: 图片、视频、预览、模型准备、实时启动、取消、结果卡和实时指标均已接入生产路径并通过自动化测试；当前机器未授权或未提供可用摄像头，因此真实摄像头首帧与运行指标只能保留为外部验证项。
 
 ## 1. Background And Product Intent
 
@@ -157,3 +157,17 @@
 | 并发 | 单任务 | 限制 CoreML 和内存竞争 | 6 |
 | 进度算法 | 真实计数 + 阶段权重 | 精确可测部分，不伪造不可测部分 | 7 |
 | 错误接口 | 沿用现有明确接口 | 避免过度包装和重复业务语义 | 设计评审 |
+
+## 13. Implementation Acceptance Record
+
+| Acceptance item | Status | Evidence |
+|---|---|---|
+| 图片阶段进度与成功结果卡 | Passed | 真实 CoreML 图片输出；`tests/test_core_progress.py` |
+| 视频帧计数、编码与音频阶段 | Passed | 10 帧真实视频输出；`tests/test_video_progress.py` |
+| 模型下载字节进度与原子提交 | Passed | `tests/test_download_progress.py` |
+| CoreML 不可测准备阶段 | Passed | `tests/test_progress.py`、真实 CoreML 图片/预览冒烟 |
+| 后台文件与预览处理 | Passed | `tests/test_ui_status.py`、真实预览 14.20 秒 |
+| 安全取消与临时文件清理 | Passed | 真实视频在第 2 帧取消；`tests/test_temp_cleanup.py` |
+| 失败、重试、旧任务隔离 | Passed | `tests/test_progress_ui.py`、`tests/test_ui_status.py` |
+| 实时启动与运行指标 | Production path passed; device smoke blocked | `tests/test_live_progress.py`；本机 OpenCV 报告未授权/无可用设备 |
+| 错误接口边界 | Passed | 显式 `False` 使用现有状态，异常保留原类型与消息 |
