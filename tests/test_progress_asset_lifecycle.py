@@ -106,6 +106,42 @@ class MappedAssetLifecycleTests(unittest.TestCase):
                 )
             )
 
+    def test_same_frozen_request_can_prepare_a_second_retry(self):
+        from modules import utilities
+        from modules.mapped_assets import prepare_active_mapped_frames
+
+        with tempfile.TemporaryDirectory() as directory:
+            mapping_directory = os.path.join(
+                directory,
+                "temp",
+                "clip-mapping-task",
+            )
+            os.makedirs(mapping_directory)
+            original = os.path.join(mapping_directory, "0001.png")
+            with open(original, "wb") as frame:
+                frame.write(b"original")
+            request = self._mapped_request(directory, original)
+
+            with request.activate():
+                first = prepare_active_mapped_frames(
+                    request,
+                    "file-task-1",
+                )
+            utilities.cleanup_task_artifacts(
+                request.target_path,
+                "",
+                "file-task-1",
+            )
+            with request.activate():
+                second = prepare_active_mapped_frames(
+                    request,
+                    "file-task-2",
+                )
+
+            self.assertEqual(request.mapped_frame_paths, (original,))
+            self.assertFalse(os.path.isfile(first[0]))
+            self.assertTrue(os.path.isfile(second[0]))
+
     def test_successful_task_cleans_original_mapping_assets(self):
         from modules.file_task import FileTaskContext
 

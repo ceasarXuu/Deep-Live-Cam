@@ -10,6 +10,21 @@ from modules.progress import (
 
 
 class DiskVideoProgressTests(unittest.TestCase):
+    def test_process_video_propagates_explicit_frame_failure(self):
+        from modules.processors.frame import core
+
+        def process_frames(_source, _paths, _progress):
+            return False
+
+        with patch.object(core.modules.globals, "execution_threads", 1):
+            result = core.process_video(
+                "source.png",
+                ["1.png"],
+                process_frames,
+            )
+
+        self.assertIs(result, False)
+
     def test_process_video_reports_each_completed_frame(self):
         from modules.processors.frame import core
 

@@ -88,7 +88,9 @@ class FileTaskRequest:
         }
         values["frame_processors"] = list(self.frame_processors)
         values["fp_ui"] = dict(self.fp_ui)
-        values["source_target_map"] = list(self.source_target_map)
+        values["source_target_map"] = list(
+            copy.deepcopy(self.source_target_map)
+        )
         previous = {field: getattr(g, field) for field in values}
         try:
             for field, value in values.items():

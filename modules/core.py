@@ -28,11 +28,7 @@ from modules import imread_unicode
 from modules.file_task import (
     FileTaskContext, finalize_file_output, prepare_file_processors
 )
-from modules.progress import (
-    CancellationToken,
-    ProgressStage,
-    ProgressTracker,
-)
+from modules.progress import CancellationToken, ProgressStage, ProgressTracker
 from modules.task_request import FileTaskRequest
 from modules.mapped_assets import prepare_active_mapped_frames
 from modules.processors.frame.core import get_frame_processors_modules, process_video_in_memory
@@ -54,7 +50,6 @@ if HAS_TORCH and 'ROCMExecutionProvider' in modules.globals.execution_providers:
 warnings.filterwarnings('ignore', category=FutureWarning, module='insightface')
 if HAS_TORCH:
     warnings.filterwarnings('ignore', category=UserWarning, module='torchvision')
-
 def parse_args() -> None:
     signal.signal(signal.SIGINT, lambda signal_number, frame: destroy())
     program = argparse.ArgumentParser()
@@ -401,12 +396,17 @@ def _start_processing(
             )
             cancel_token.raise_if_cancelled()
             update_status('Progressing...', frame_processor.NAME)
-            frame_processor.process_video(
+            processed = frame_processor.process_video(
                 modules.globals.source_path,
                 temp_frame_paths,
                 progress_tracker=progress_tracker,
                 cancel_token=cancel_token,
             )
+            if processed is False:
+                message = f"{frame_processor.NAME} 处理失败"
+                update_status(message)
+                progress_tracker.failed_status(message)
+                return
             cancel_token.raise_if_cancelled()
             release_resources()
         processing_time = time.time() - processing_start

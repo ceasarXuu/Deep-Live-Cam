@@ -951,7 +951,7 @@ def process_frames(
             remaining_updates = total_frames - progress.n if hasattr(progress, 'n') else total_frames
             if remaining_updates > 0:
                 progress.update(remaining_updates)
-        return # Exit the function entirely
+        return False # Exit the function entirely
 
     # --- Process each frame path provided in the list ---
     # Note: In the current core.py multi_process_frame, temp_frame_paths will usually contain only ONE path per call.
@@ -963,15 +963,17 @@ def process_frames(
         try:
             temp_frame = imread_unicode(temp_frame_path)
             if temp_frame is None:
-                print(f"{NAME}: Error: Could not read frame: {temp_frame_path}, skipping.")
-                if progress:
-                    progress.update(1)
-                continue # Skip this frame if read fails
+                update_status(
+                    f"Error: Could not read frame: {temp_frame_path}",
+                    NAME,
+                )
+                return False
         except Exception as read_e:
-            print(f"{NAME}: Error reading frame {temp_frame_path}: {read_e}, skipping.")
-            if progress:
-                progress.update(1)
-            continue
+            update_status(
+                f"Error reading frame {temp_frame_path}: {read_e}",
+                NAME,
+            )
+            raise
 
         # Select processing function and execute
         result_frame = None
@@ -987,23 +989,35 @@ def process_frames(
 
             # Check if processing actually returned a frame
             if result_frame is None:
-                 print(f"{NAME}: Warning: Processing returned None for frame {temp_frame_path}. Using original.")
-                 result_frame = temp_frame
+                update_status(
+                    f"Error: Processing returned no frame for {temp_frame_path}",
+                    NAME,
+                )
+                return False
 
         except Exception as proc_e:
-            print(f"{NAME}: Error processing frame {temp_frame_path}: {proc_e}")
-            # import traceback # Optional for detailed debugging
-            # traceback.print_exc()
-            result_frame = temp_frame # Use original frame on processing error
+            update_status(
+                f"Error processing frame {temp_frame_path}: {proc_e}",
+                NAME,
+            )
+            raise
 
         # Write the result back to the same frame path with optimized compression
         try:
             # Use PNG compression level 3 (faster) instead of default 9
             write_success = imwrite_unicode(temp_frame_path, result_frame, [cv2.IMWRITE_PNG_COMPRESSION, 3])
             if not write_success:
-                print(f"{NAME}: Error: Failed to write processed frame to {temp_frame_path}")
+                update_status(
+                    f"Error: Failed to write processed frame to {temp_frame_path}",
+                    NAME,
+                )
+                return False
         except Exception as write_e:
-            print(f"{NAME}: Error writing frame {temp_frame_path}: {write_e}")
+            update_status(
+                f"Error writing frame {temp_frame_path}: {write_e}",
+                NAME,
+            )
+            raise
         
         # Free memory immediately after processing
         del temp_frame
@@ -1016,6 +1030,7 @@ def process_frames(
         # else: # Basic console progress (optional)
         #     if (i + 1) % 10 == 0 or (i + 1) == total_frames: # Update every 10 frames or on last frame
         #        update_status(f"Processed frame {i+1}/{total_frames}", NAME)
+    return True
 
 
 def process_image(source_path: str, target_path: str, output_path: str) -> bool:
@@ -1144,7 +1159,7 @@ def process_video(
 
     # Pass the correct source_path (needed for simple mode in process_frames)
     # The core processing logic handles calling the right frame function (process_frames)
-    modules.processors.frame.core.process_video(
+    return modules.processors.frame.core.process_video(
         source_path,
         temp_frame_paths,
         process_frames,

@@ -107,6 +107,28 @@ class CoreProgressContractTests(unittest.TestCase):
         write.assert_not_called()
         process.assert_not_called()
 
+    def test_face_swapper_video_preserves_original_frame_exception(self):
+        from modules.processors.frame import face_swapper
+
+        error = RuntimeError("frame-swap-boom")
+        with patch.object(
+            face_swapper,
+            "imread_unicode",
+            return_value=object(),
+        ), patch.object(
+            face_swapper,
+            "process_frame_v2",
+            side_effect=error,
+        ), patch.multiple(
+            face_swapper.modules.globals,
+            map_faces=True,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "frame-swap-boom"):
+                face_swapper.process_frames(
+                    "/tmp/source.png",
+                    ["/tmp/frame.png"],
+                )
+
     def test_start_accepts_optional_progress_context(self):
         from modules import core
 

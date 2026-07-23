@@ -40,10 +40,10 @@ class TaskProgressSink:
 def process_frame_batch(
     source_path: str,
     paths: List[str],
-    process_frames: Callable[[str, List[str], Any], None],
+    process_frames: Callable[[str, List[str], Any], Any],
     progress: Any,
     cancel_token: CancellationToken | None,
-) -> None:
+) -> Any:
     if cancel_token is not None:
         cancel_token.raise_if_cancelled()
-    process_frames(source_path, paths, progress)
+    return process_frames(source_path, paths, progress)

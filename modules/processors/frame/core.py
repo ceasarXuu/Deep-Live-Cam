@@ -94,10 +94,10 @@ def set_frame_processors_modules_from_ui(frame_processors: List[str]) -> None:
 def multi_process_frame(
     source_path: str,
     temp_frame_paths: List[str],
-    process_frames: Callable[[str, List[str], Any], None],
+    process_frames: Callable[[str, List[str], Any], Any],
     progress: Any = None,
     cancel_token: CancellationToken | None = None,
-) -> None:
+) -> bool:
     """Process frames in parallel with optimized batching and memory management."""
     max_workers = modules.globals.execution_threads
     
@@ -126,7 +126,9 @@ def multi_process_frame(
             
             # Wait for batch to complete before starting next batch
             for future in futures:
-                future.result()
+                if future.result() is False:
+                    return False
+    return True
 
 
 def process_video(
@@ -136,7 +138,7 @@ def process_video(
     *,
     progress_tracker: ProgressTracker | None = None,
     cancel_token: CancellationToken | None = None,
-) -> None:
+) -> bool:
     progress_bar_format = '{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}, {rate_fmt}{postfix}]'
     total = len(frame_paths)
     if progress_tracker is not None:
@@ -153,15 +155,18 @@ def process_video(
             progress_tracker,
             cancel_token,
         )
-        multi_process_frame(
+        processed = multi_process_frame(
             source_path,
             frame_paths,
             process_frames,
             task_progress,
             cancel_token,
         )
+        if not processed:
+            return False
     if progress_tracker is not None:
         progress_tracker.complete_stage("帧处理完成")
+    return True
 
 
 def process_video_in_memory(
