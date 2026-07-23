@@ -137,6 +137,17 @@ class ProgressPlan:
         return cls(stages)
 
     @classmethod
+    def preview(cls, enhancer_enabled: bool = True) -> "ProgressPlan":
+        stages = [
+            StageSpec(ProgressStage.PREPARE, 0.20),
+            StageSpec(ProgressStage.SWAP, 0.60),
+        ]
+        if enhancer_enabled:
+            stages.append(StageSpec(ProgressStage.ENHANCE, 0.15))
+        stages.append(StageSpec(ProgressStage.VERIFY, 0.05))
+        return cls(stages)
+
+    @classmethod
     def live(cls) -> "ProgressPlan":
         return cls(
             [

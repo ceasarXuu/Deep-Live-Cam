@@ -59,6 +59,65 @@ class PreviewFrameTests(unittest.TestCase):
         self.assertIs(result, frame)
         read_video.assert_called_once_with("/tmp/target.mp4", 12)
 
+    def test_preview_request_starts_background_worker(self):
+        from modules import ui
+
+        worker = Mock()
+        worker.isRunning.return_value = False
+        worker.progress_tracker.snapshot.task_id = "preview-1"
+        window = types.SimpleNamespace(
+            _start_worker=None,
+            _preview_worker=None,
+            _pending_preview_frame=None,
+            _live_start_worker=None,
+            _active_task_id=None,
+            _last_task_kind=None,
+            _last_preview_frame=0,
+            btn_start=Mock(),
+            btn_live=Mock(),
+            _create_preview_worker=Mock(return_value=worker),
+            _on_preview_frame_ready=Mock(),
+            _on_preview_failed=Mock(),
+            _on_preview_finished=Mock(),
+            _on_progress_changed=Mock(),
+        )
+
+        with patch.object(
+            ui.modules.globals, "source_path", "/tmp/source.png"
+        ), patch.object(
+            ui.modules.globals, "target_path", "/tmp/target.mp4"
+        ):
+            ui.MainWindow._begin_preview(window, 7)
+
+        window._create_preview_worker.assert_called_once_with(7)
+        self.assertIs(window._preview_worker, worker)
+        self.assertEqual(window._active_task_id, "preview-1")
+        self.assertEqual(window._last_preview_frame, 7)
+        window.btn_start.setEnabled.assert_called_once_with(False)
+        window.btn_live.setEnabled.assert_called_once_with(False)
+        worker.start.assert_called_once_with()
+
+    def test_new_preview_request_cancels_running_preview_and_queues_latest(self):
+        from modules import ui
+
+        worker = Mock()
+        worker.isRunning.return_value = True
+        window = types.SimpleNamespace(
+            _start_worker=None,
+            _preview_worker=worker,
+            _pending_preview_frame=None,
+        )
+
+        with patch.object(
+            ui.modules.globals, "source_path", "/tmp/source.png"
+        ), patch.object(
+            ui.modules.globals, "target_path", "/tmp/target.mp4"
+        ):
+            ui.MainWindow._begin_preview(window, 19)
+
+        worker.cancel_token.request_cancel.assert_called_once_with()
+        self.assertEqual(window._pending_preview_frame, 19)
+
 
 class StartProcessingTests(unittest.TestCase):
     def test_worker_passes_progress_context_and_publishes_snapshots(self):
@@ -168,6 +227,23 @@ class StartProcessingTests(unittest.TestCase):
 
         worker.cancel_token.request_cancel.assert_called_once_with()
         worker.progress_tracker.cancelling.assert_called_once_with(
+            "等待当前步骤安全停止"
+        )
+
+    def test_cancel_routes_to_preview_worker(self):
+        from modules import ui
+
+        preview_worker = Mock()
+        preview_worker.cancel_token.request_cancel.return_value = True
+        window = types.SimpleNamespace(
+            _start_worker=None,
+            _preview_worker=preview_worker,
+        )
+
+        ui.MainWindow._on_cancel_requested(window)
+
+        preview_worker.cancel_token.request_cancel.assert_called_once_with()
+        preview_worker.progress_tracker.cancelling.assert_called_once_with(
             "等待当前步骤安全停止"
         )
 

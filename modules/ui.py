@@ -19,6 +19,7 @@ import threading
 import time
 import traceback
 import webbrowser
+from functools import partial
 from typing import Callable, List, Optional, Tuple
 
 import cv2
@@ -79,6 +80,7 @@ from modules.progress import (
     TaskState,
 )
 from modules.progress_ui import ProgressPanel
+from modules.preview_progress import PreviewWorker, process_preview_frame
 from modules.processors.frame.core import get_frame_processors_modules
 from modules.utilities import (
     has_image_extension,
@@ -526,11 +528,14 @@ class MainWindow(QMainWindow):
         self._start_cb = start_cb
         self._destroy_cb = destroy_cb
         self._start_worker: Optional[_StartWorker] = None
+        self._preview_worker: Optional[PreviewWorker] = None
+        self._pending_preview_frame: Optional[int] = None
         self._active_task_id: Optional[str] = None
         self._live_start_worker: Optional[LiveStartupWorker] = None
         self._live_progress: Optional[LiveProgressReporter] = None
         self._last_task_kind = "file"
         self._last_live_camera_index: Optional[int] = None
+        self._last_preview_frame = 0
 
         self.setWindowTitle(
             f"{modules.metadata.name} {modules.metadata.version} {modules.metadata.edition}"
@@ -985,6 +990,10 @@ class MainWindow(QMainWindow):
         if self._start_worker is not None and self._start_worker.isRunning():
             update_status("Processing is already running")
             return
+        preview_worker = getattr(self, "_preview_worker", None)
+        if preview_worker is not None and preview_worker.isRunning():
+            update_status("Preview processing is already running")
+            return
         if (
             getattr(self, "_live_start_worker", None) is not None
             and self._live_start_worker.isRunning()
@@ -1036,6 +1045,8 @@ class MainWindow(QMainWindow):
 
     def _on_cancel_requested(self) -> None:
         worker = self._start_worker
+        if worker is None or not worker.isRunning():
+            worker = self._preview_worker
         if worker is None or not worker.cancel_token.request_cancel():
             return
         worker.progress_tracker.cancelling("等待当前步骤安全停止")
@@ -1046,6 +1057,9 @@ class MainWindow(QMainWindow):
             and self._last_live_camera_index is not None
         ):
             self._start_live(self._last_live_camera_index)
+            return
+        if self._last_task_kind == "preview":
+            self._begin_preview(self._last_preview_frame)
             return
         self._begin_processing()
 
@@ -1069,8 +1083,103 @@ class MainWindow(QMainWindow):
             _PREVIEW.hide()
         elif modules.globals.source_path and modules.globals.target_path:
             _PREVIEW.init_for_target()
-            _PREVIEW.refresh_frame(0)
             _PREVIEW.show()
+            self._begin_preview(0)
+
+    def _create_preview_worker(self, frame_number: int) -> PreviewWorker:
+        processors = get_frame_processors_modules(
+            modules.globals.frame_processors
+        )
+        enhancer_enabled = any(
+            "ENHANCER" in str(getattr(processor, "NAME", ""))
+            for processor in processors
+        )
+        nsfw_checker = (
+            check_and_ignore_nsfw
+            if modules.globals.nsfw_filter
+            else lambda _frame: False
+        )
+        process = partial(
+            process_preview_frame,
+            source_path=modules.globals.source_path,
+            target_path=modules.globals.target_path,
+            frame_number=frame_number,
+            processors=processors,
+            read_target=_read_preview_frame,
+            read_source=imread_unicode,
+            get_source_face=get_one_face,
+            nsfw_checker=nsfw_checker,
+        )
+        return PreviewWorker(
+            process,
+            ProgressPlan.preview(enhancer_enabled=enhancer_enabled),
+            false_status="Unable to process preview",
+        )
+
+    def _begin_preview(self, frame_number: int) -> None:
+        if not (modules.globals.source_path and modules.globals.target_path):
+            return
+        if self._start_worker is not None and self._start_worker.isRunning():
+            update_status("File processing is already running")
+            return
+        live_start_worker = getattr(self, "_live_start_worker", None)
+        if (
+            live_start_worker is not None
+            and live_start_worker.isRunning()
+        ) or (
+            _WEBCAM_PREVIEW is not None
+            and _WEBCAM_PREVIEW.isVisible()
+        ):
+            update_status("Live processing is already running")
+            return
+        if (
+            self._preview_worker is not None
+            and self._preview_worker.isRunning()
+        ):
+            self._pending_preview_frame = frame_number
+            self._preview_worker.cancel_token.request_cancel()
+            return
+        self._pending_preview_frame = None
+        self._last_preview_frame = frame_number
+        self._last_task_kind = "preview"
+        self.btn_start.setEnabled(False)
+        self.btn_live.setEnabled(False)
+        self._preview_worker = self._create_preview_worker(frame_number)
+        self._active_task_id = (
+            self._preview_worker.progress_tracker.snapshot.task_id
+        )
+        self._preview_worker.progressChanged.connect(
+            self._on_progress_changed
+        )
+        self._preview_worker.frameReady.connect(
+            self._on_preview_frame_ready
+        )
+        self._preview_worker.failed.connect(self._on_preview_failed)
+        self._preview_worker.finished.connect(self._on_preview_finished)
+        self._preview_worker.start()
+
+    @staticmethod
+    def _on_preview_frame_ready(frame) -> None:
+        if _PREVIEW is not None:
+            _PREVIEW.show_frame(frame)
+        update_status("Processing succeed!")
+
+    @staticmethod
+    def _on_preview_failed(message: str) -> None:
+        update_status(message)
+
+    def _on_preview_finished(self) -> None:
+        pending = self._pending_preview_frame
+        self._pending_preview_frame = None
+        self._preview_worker = None
+        self.btn_start.setEnabled(True)
+        self.btn_live.setEnabled(True)
+        if (
+            pending is not None
+            and _PREVIEW is not None
+            and _PREVIEW.isVisible()
+        ):
+            self._begin_preview(pending)
 
     def _on_live(self) -> None:
         idx = self.cb_camera.currentIndex()
@@ -1103,6 +1212,12 @@ class MainWindow(QMainWindow):
             and self._live_start_worker.isRunning()
         ):
             update_status("Live startup is already running")
+            return
+        if (
+            self._preview_worker is not None
+            and self._preview_worker.isRunning()
+        ):
+            update_status("Preview processing is already running")
             return
         tracker = ProgressTracker(
             ProgressPlan.live(),
@@ -1194,26 +1309,10 @@ class PreviewWindow(QWidget):
             self._slider.show()
 
     def refresh_frame(self, frame_number: int = 0) -> None:
-        if not (modules.globals.source_path and modules.globals.target_path):
-            return
-        update_status("Processing...")
-        temp_frame = _read_preview_frame(
-            modules.globals.target_path, frame_number
-        )
-        if temp_frame is None:
-            print(
-                "[DLC.UI] preview_frame_unavailable "
-                f"path={modules.globals.target_path!r} frame={frame_number}"
-            )
-            update_status("Unable to read target media")
-            return
-        if modules.globals.nsfw_filter and check_and_ignore_nsfw(temp_frame):
-            return
-        from modules.processors.frame.core import get_frame_processors_modules as _gfpm
-        for fp in _gfpm(modules.globals.frame_processors):
-            temp_frame = fp.process_frame(
-                get_one_face(imread_unicode(modules.globals.source_path)), temp_frame
-            )
+        if _MAIN is not None:
+            _MAIN._begin_preview(frame_number)
+
+    def show_frame(self, temp_frame) -> None:
         # Fit to current widget size while preserving aspect ratio.
         h, w = temp_frame.shape[:2]
         bound_w = min(PREVIEW_MAX_WIDTH, max(self.width(), PREVIEW_DEFAULT_WIDTH))
