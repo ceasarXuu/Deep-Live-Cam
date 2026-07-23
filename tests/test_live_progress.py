@@ -97,6 +97,26 @@ class LiveStartupWorkerTests(unittest.TestCase):
             "Failed to start camera"
         )
 
+    def test_model_prepare_false_uses_explicit_failure_status(self):
+        from modules.live_progress import LiveStartupWorker
+
+        reporter = Mock()
+        capture = Mock()
+        capture.start.return_value = True
+        worker = LiveStartupWorker(
+            camera_index=0,
+            reporter=reporter,
+            prepare_models=Mock(return_value=False),
+            capture_factory=Mock(return_value=capture),
+        )
+
+        worker.run()
+
+        reporter.failed_status.assert_called_once_with(
+            "Failed to prepare live models"
+        )
+        capture.release.assert_called_once_with()
+
 
 class WebcamProgressIntegrationTests(unittest.TestCase):
     def test_close_stops_live_reporter(self):

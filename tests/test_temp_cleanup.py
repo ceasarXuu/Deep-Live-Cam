@@ -97,6 +97,7 @@ class StagedOutputTests(unittest.TestCase):
 
             processor = types.SimpleNamespace(
                 NAME="FACE-SWAPPER",
+                pre_check=lambda: True,
                 pre_start=lambda: True,
                 process_image=process_image,
             )

@@ -14,6 +14,18 @@ class FakeClock:
 
 
 class ProgressPlanTests(unittest.TestCase):
+    def test_file_plans_include_indeterminate_model_prepare_stage(self):
+        from modules.progress import ProgressPlan, ProgressStage
+
+        for plan in (
+            ProgressPlan.image(),
+            ProgressPlan.video(),
+        ):
+            self.assertIn(
+                ProgressStage.MODEL_PREPARE,
+                plan.stage_ids,
+            )
+
     def test_stage_weights_are_normalized_after_disabled_stage_is_removed(self):
         from modules.progress import ProgressPlan, ProgressStage
 
@@ -27,6 +39,7 @@ class ProgressPlanTests(unittest.TestCase):
 
         plan = ProgressPlan.image(enhancer_enabled=True)
         prepare_weight = plan.weight_for(ProgressStage.PREPARE)
+        model_weight = plan.weight_for(ProgressStage.MODEL_PREPARE)
         swap_weight = plan.weight_for(ProgressStage.SWAP)
 
         fraction = plan.overall_fraction(
@@ -36,7 +49,7 @@ class ProgressPlanTests(unittest.TestCase):
 
         self.assertAlmostEqual(
             fraction,
-            prepare_weight + swap_weight * 0.5,
+            prepare_weight + model_weight + swap_weight * 0.5,
         )
 
     def test_indeterminate_stage_stays_at_stage_entry_fraction(self):
@@ -51,11 +64,31 @@ class ProgressPlanTests(unittest.TestCase):
 
         self.assertAlmostEqual(
             fraction,
-            plan.weight_for(ProgressStage.PREPARE),
+            plan.weight_for(ProgressStage.PREPARE)
+            + plan.weight_for(ProgressStage.MODEL_PREPARE),
         )
 
 
 class ProgressTrackerTests(unittest.TestCase):
+    def test_auxiliary_download_reports_bytes_without_changing_overall(self):
+        from modules.progress import (
+            ProgressPlan,
+            ProgressStage,
+            ProgressTracker,
+        )
+
+        tracker = ProgressTracker(ProgressPlan.image())
+
+        tracker.start_auxiliary_stage(
+            ProgressStage.MODEL_DOWNLOAD,
+            total=100,
+            unit="B",
+        )
+        tracker.update(25)
+
+        self.assertEqual(tracker.snapshot.stage_fraction, 0.25)
+        self.assertEqual(tracker.snapshot.overall_fraction, 0.0)
+
     def test_progress_never_moves_backwards_within_a_stage(self):
         from modules.progress import ProgressPlan, ProgressStage, ProgressTracker
 

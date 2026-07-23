@@ -111,7 +111,7 @@ class ProgressPanelTests(unittest.TestCase):
             self.assertFalse(self.panel.open_file_button.isHidden())
             self.assertFalse(self.panel.open_directory_button.isHidden())
             self.assertTrue(self.panel.open_file_button.isEnabled())
-            self.assertFalse(self.panel.cancel_button.isEnabled())
+            self.assertTrue(self.panel.cancel_button.isHidden())
 
     def test_success_card_hides_actions_for_missing_output(self):
         snapshot = ProgressSnapshot(
@@ -154,6 +154,7 @@ class ProgressPanelTests(unittest.TestCase):
         self.panel.render(snapshot)
 
         self.assertTrue(self.panel.progress_bar.isHidden())
+        self.assertTrue(self.panel.cancel_button.isHidden())
         self.assertIn("24.8 FPS", self.panel.metrics_label.text())
         self.assertIn("40.0 ms", self.panel.metrics_label.text())
         self.assertIn("丢帧 3", self.panel.metrics_label.text())

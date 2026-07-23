@@ -242,6 +242,7 @@ class ProgressPanel(QFrame):
 
     def _render_actions(self, snapshot: ProgressSnapshot) -> None:
         active = snapshot.state in {TaskState.PREPARING, TaskState.RUNNING}
+        self.cancel_button.setVisible(active)
         self.cancel_button.setEnabled(active)
         self.cancel_button.setText(
             "正在取消…" if snapshot.state is TaskState.CANCELLING else "取消处理"

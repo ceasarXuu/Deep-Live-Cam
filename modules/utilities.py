@@ -316,8 +316,12 @@ def is_video(video_path: str) -> bool:
 
 
 def conditional_download(download_directory_path: str, urls: List[str]) -> None:
+    from modules.progress import ProgressStage
+    from modules.task_runtime import current
+
     if not os.path.exists(download_directory_path):
         os.makedirs(download_directory_path)
+    progress_tracker, cancel_token = current()
     for url in urls:
         download_file_path = os.path.join(
             download_directory_path, os.path.basename(url)
@@ -332,20 +336,51 @@ def conditional_download(download_directory_path: str, urls: List[str]) -> None:
                 
             response = urllib.request.urlopen(request, context=ctx)
             total = int(response.headers.get("Content-Length", 0))
-            with tqdm(
-                total=total,
-                desc="Downloading",
-                unit="B",
-                unit_scale=True,
-                unit_divisor=1024,
-            ) as progress:
-                with open(download_file_path, "wb") as f:
+            partial_path = download_file_path + ".partial"
+            if progress_tracker is not None:
+                progress_tracker.start_auxiliary_stage(
+                    ProgressStage.MODEL_DOWNLOAD,
+                    total=total or None,
+                    unit="B",
+                    message=f"下载 {os.path.basename(download_file_path)}",
+                )
+            completed = 0
+            try:
+                with tqdm(
+                    total=total,
+                    desc="Downloading",
+                    unit="B",
+                    unit_scale=True,
+                    unit_divisor=1024,
+                ) as progress, open(partial_path, "wb") as f:
                     while True:
+                        if cancel_token is not None:
+                            cancel_token.raise_if_cancelled()
                         buffer = response.read(8192)
                         if not buffer:
                             break
                         f.write(buffer)
+                        completed += len(buffer)
                         progress.update(len(buffer))
+                        if progress_tracker is not None:
+                            progress_tracker.update(
+                                completed,
+                                total=total or None,
+                            )
+                os.replace(partial_path, download_file_path)
+                if progress_tracker is not None:
+                    progress_tracker.complete_auxiliary_stage(
+                        "模型下载完成"
+                    )
+                print(
+                    "[DLC.MODEL] event=download_complete "
+                    f"path={download_file_path} bytes={completed}",
+                    flush=True,
+                )
+            except BaseException:
+                if os.path.isfile(partial_path):
+                    os.remove(partial_path)
+                raise
 
 
 def resolve_relative_path(path: str) -> str:

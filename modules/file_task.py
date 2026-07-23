@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Sequence
 
 from modules.progress import (
     CancellationToken,
     ProgressPlan,
+    ProgressStage,
     ProgressTracker,
     TaskCancelled,
 )
@@ -16,6 +17,7 @@ from modules.utilities import (
     get_staged_output_path,
     has_image_extension,
 )
+from modules.task_runtime import activate
 
 
 @dataclass(frozen=True)
@@ -69,11 +71,14 @@ class FileTaskContext:
         ],
     ) -> None:
         try:
-            process(
-                self.tracker,
-                self.cancel_token,
-                self.staged_output_path,
-            )
+            with activate(self.tracker, self.cancel_token):
+                process(
+                    self.tracker,
+                    self.cancel_token,
+                    self.staged_output_path,
+                )
+            if self.tracker.snapshot.state.value == "failed":
+                self._cleanup()
         except TaskCancelled:
             self._cleanup()
             self.tracker.cancelled("处理已安全取消")
@@ -87,3 +92,40 @@ class FileTaskContext:
             self.target_path,
             self.staged_output_path,
         )
+
+
+def prepare_file_processors(
+    *,
+    tracker: ProgressTracker,
+    cancel_token: CancellationToken,
+    processors: Sequence,
+    report_status: Callable[[str], None],
+) -> bool:
+    tracker.start_stage(
+        ProgressStage.PREPARE,
+        message="检查输入",
+    )
+    cancel_token.raise_if_cancelled()
+    tracker.complete_stage("输入检查完成")
+
+    for processor in processors:
+        if not processor.pre_check():
+            message = f"{processor.NAME} 模型检查失败"
+            report_status(message)
+            tracker.failed_status(message)
+            return False
+        cancel_token.raise_if_cancelled()
+
+    tracker.start_stage(
+        ProgressStage.MODEL_PREPARE,
+        message="加载并准备模型",
+    )
+    for processor in processors:
+        if not processor.pre_start():
+            message = f"{processor.NAME} 准备失败"
+            report_status(message)
+            tracker.failed_status(message)
+            return False
+        cancel_token.raise_if_cancelled()
+    tracker.complete_stage("模型准备完成")
+    return True

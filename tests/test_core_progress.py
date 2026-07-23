@@ -30,6 +30,7 @@ class CoreProgressContractTests(unittest.TestCase):
         stages = []
         processor = types.SimpleNamespace(
             NAME="FACE-SWAPPER",
+            pre_check=lambda: True,
             pre_start=lambda: True,
             process_image=lambda *_args: None,
         )
@@ -70,6 +71,7 @@ class CoreProgressContractTests(unittest.TestCase):
 
         processor = types.SimpleNamespace(
             NAME="FACE-SWAPPER",
+            pre_check=lambda: True,
             pre_start=lambda: True,
         )
         tracker = ProgressTracker(
@@ -110,6 +112,39 @@ class CoreProgressContractTests(unittest.TestCase):
         self.assertEqual(tracker.snapshot.state, TaskState.CANCELLED)
         extract_frames.assert_not_called()
         move_temp.assert_not_called()
+
+    def test_explicit_processor_prepare_failure_is_terminal(self):
+        from modules import core
+
+        processor = types.SimpleNamespace(
+            NAME="FACE-SWAPPER",
+            pre_check=lambda: True,
+            pre_start=lambda: False,
+        )
+        tracker = ProgressTracker(
+            ProgressPlan.image(enhancer_enabled=False)
+        )
+
+        with patch.multiple(
+            core.modules.globals,
+            source_path="/tmp/source.png",
+            target_path="/tmp/target.png",
+            output_path="/tmp/output.png",
+            frame_processors=["face_swapper"],
+            keep_audio=False,
+        ), patch.object(
+            core,
+            "get_frame_processors_modules",
+            return_value=[processor],
+        ):
+            core.start(tracker, CancellationToken())
+
+        self.assertEqual(tracker.snapshot.state, TaskState.FAILED)
+        self.assertIsNone(tracker.snapshot.error_type)
+        self.assertIn(
+            "FACE-SWAPPER",
+            tracker.snapshot.error_message,
+        )
 
 
 if __name__ == "__main__":

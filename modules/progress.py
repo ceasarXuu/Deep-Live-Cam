@@ -108,8 +108,9 @@ class ProgressPlan:
     @classmethod
     def image(cls, enhancer_enabled: bool = True) -> "ProgressPlan":
         stages = [
-            StageSpec(ProgressStage.PREPARE, 0.15),
-            StageSpec(ProgressStage.SWAP, 0.55),
+            StageSpec(ProgressStage.PREPARE, 0.08),
+            StageSpec(ProgressStage.MODEL_PREPARE, 0.10),
+            StageSpec(ProgressStage.SWAP, 0.52),
         ]
         if enhancer_enabled:
             stages.append(StageSpec(ProgressStage.ENHANCE, 0.25))
@@ -123,8 +124,9 @@ class ProgressPlan:
         audio_enabled: bool = True,
     ) -> "ProgressPlan":
         stages = [
-            StageSpec(ProgressStage.PREPARE, 0.08),
-            StageSpec(ProgressStage.SWAP, 0.62),
+            StageSpec(ProgressStage.PREPARE, 0.05),
+            StageSpec(ProgressStage.MODEL_PREPARE, 0.08),
+            StageSpec(ProgressStage.SWAP, 0.57),
         ]
         if enhancer_enabled:
             stages.append(StageSpec(ProgressStage.ENHANCE, 0.15))
@@ -189,6 +191,7 @@ class ProgressTracker:
         self._stage_started_at = self._task_started_at
         self._max_completed = 0.0
         self._max_overall = 0.0
+        self._auxiliary_stage = False
         self._snapshot = ProgressSnapshot(
             task_id=task_id or uuid.uuid4().hex,
             state=TaskState.IDLE,
@@ -207,6 +210,7 @@ class ProgressTracker:
         message: str = "",
     ) -> ProgressSnapshot:
         self.plan.weight_for(stage)
+        self._auxiliary_stage = False
         now = self._clock()
         self._stage_started_at = now
         self._max_completed = 0.0
@@ -222,6 +226,31 @@ class ProgressTracker:
             stage=stage,
             stage_fraction=None,
             overall_fraction=self._max_overall,
+            completed=0.0 if total is not None else None,
+            total=total,
+            unit=unit,
+            message=message,
+            units_per_second=None,
+            eta_seconds=None,
+            error_type=None,
+            error_message=None,
+        )
+
+    def start_auxiliary_stage(
+        self,
+        stage: ProgressStage,
+        *,
+        total: Optional[float] = None,
+        unit: str = "",
+        message: str = "",
+    ) -> ProgressSnapshot:
+        self._auxiliary_stage = True
+        self._stage_started_at = self._clock()
+        self._max_completed = 0.0
+        return self._set_snapshot(
+            state=TaskState.PREPARING,
+            stage=stage,
+            stage_fraction=None,
             completed=0.0 if total is not None else None,
             total=total,
             unit=unit,
@@ -248,9 +277,13 @@ class ProgressTracker:
         if active_total is not None and active_total > 0:
             self._max_completed = min(self._max_completed, active_total)
             stage_fraction = self._max_completed / active_total
-        overall = self.plan.overall_fraction(
-            self._snapshot.stage,
-            stage_fraction,
+        overall = (
+            self._max_overall
+            if self._auxiliary_stage
+            else self.plan.overall_fraction(
+                self._snapshot.stage,
+                stage_fraction,
+            )
         )
         self._max_overall = max(self._max_overall, overall)
 
@@ -297,6 +330,27 @@ class ProgressTracker:
         if message is not None:
             changes["message"] = message
         return self._set_snapshot(**changes)
+
+    def complete_auxiliary_stage(
+        self,
+        message: Optional[str] = None,
+    ) -> ProgressSnapshot:
+        changes = {
+            "stage_fraction": 1.0,
+            "completed": (
+                self._snapshot.total
+                if self._snapshot.total is not None
+                else self._snapshot.completed
+            ),
+            "units_per_second": None,
+            "eta_seconds": None,
+        }
+        if message is not None:
+            changes["message"] = message
+        return self._set_snapshot(**changes)
+
+    def note(self, message: str) -> ProgressSnapshot:
+        return self._set_snapshot(message=message)
 
     def succeeded(
         self,

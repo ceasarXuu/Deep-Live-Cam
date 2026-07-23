@@ -108,6 +108,7 @@ class StartProcessingTests(unittest.TestCase):
 
         callback = Mock()
         button = Mock()
+        live_button = Mock()
         panel = Mock()
         worker = Mock()
         worker.isRunning.return_value = False
@@ -118,6 +119,7 @@ class StartProcessingTests(unittest.TestCase):
             _start_worker=None,
             _active_task_id=None,
             btn_start=button,
+            btn_live=live_button,
             progress_panel=panel,
             _make_progress_plan=Mock(return_value=ProgressPlan.image()),
             _on_start_finished=Mock(),
@@ -184,15 +186,62 @@ class StartProcessingTests(unittest.TestCase):
         from modules import ui
 
         button = Mock()
+        live_button = Mock()
         window = types.SimpleNamespace(
             btn_start=button,
+            btn_live=live_button,
             _start_worker=Mock(),
         )
 
         ui.MainWindow._on_start_finished(window)
 
         button.setEnabled.assert_called_once_with(True)
+        live_button.setEnabled.assert_called_once_with(True)
         self.assertIsNone(window._start_worker)
+
+    def test_file_processing_disables_live_action(self):
+        from modules import ui
+
+        callback = Mock()
+        worker = Mock()
+        worker.isRunning.return_value = False
+        worker.progress_tracker.snapshot.task_id = "task-1"
+        window = types.SimpleNamespace(
+            _start_cb=callback,
+            _start_worker=None,
+            _active_task_id=None,
+            _last_task_kind=None,
+            btn_start=Mock(),
+            btn_live=Mock(),
+            _make_progress_plan=Mock(
+                return_value=ProgressPlan.image()
+            ),
+            _on_start_finished=Mock(),
+            _on_start_failed=Mock(),
+            _on_progress_changed=Mock(),
+        )
+
+        with patch.object(ui, "_StartWorker", return_value=worker):
+            ui.MainWindow._begin_processing(window)
+
+        window.btn_live.setEnabled.assert_called_once_with(False)
+
+    def test_live_start_is_blocked_while_file_worker_runs(self):
+        from modules import ui
+
+        file_worker = Mock()
+        file_worker.isRunning.return_value = True
+        window = types.SimpleNamespace(
+            _start_worker=file_worker,
+            _live_start_worker=None,
+        )
+
+        with patch.object(ui, "update_status") as update:
+            ui.MainWindow._start_live(window, 0)
+
+        update.assert_called_once_with(
+            "File processing is already running"
+        )
 
 
 if __name__ == "__main__":

@@ -985,7 +985,17 @@ class MainWindow(QMainWindow):
         if self._start_worker is not None and self._start_worker.isRunning():
             update_status("Processing is already running")
             return
+        if (
+            getattr(self, "_live_start_worker", None) is not None
+            and self._live_start_worker.isRunning()
+        ) or (
+            _WEBCAM_PREVIEW is not None
+            and _WEBCAM_PREVIEW.isVisible()
+        ):
+            update_status("Live processing is already running")
+            return
         self.btn_start.setEnabled(False)
+        self.btn_live.setEnabled(False)
         self._last_task_kind = "file"
         self._start_worker = _StartWorker(
             self._start_cb,
@@ -1019,6 +1029,7 @@ class MainWindow(QMainWindow):
         if snapshot.state is TaskState.IDLE:
             self.progress_panel.hide()
             self.btn_live.setEnabled(True)
+            self.btn_start.setEnabled(True)
             return
         self.progress_panel.show()
         self.progress_panel.render(snapshot)
@@ -1048,6 +1059,7 @@ class MainWindow(QMainWindow):
 
     def _on_start_finished(self) -> None:
         self.btn_start.setEnabled(True)
+        self.btn_live.setEnabled(True)
         self._start_worker = None
 
     def _on_toggle_preview(self) -> None:
@@ -1081,6 +1093,12 @@ class MainWindow(QMainWindow):
 
     def _start_live(self, camera_index: int) -> None:
         if (
+            self._start_worker is not None
+            and self._start_worker.isRunning()
+        ):
+            update_status("File processing is already running")
+            return
+        if (
             self._live_start_worker is not None
             and self._live_start_worker.isRunning()
         ):
@@ -1095,6 +1113,7 @@ class MainWindow(QMainWindow):
         self._last_task_kind = "live"
         self._last_live_camera_index = camera_index
         self.btn_live.setEnabled(False)
+        self.btn_start.setEnabled(False)
         self._live_start_worker = LiveStartupWorker(
             camera_index=camera_index,
             reporter=self._live_progress,
@@ -1105,12 +1124,18 @@ class MainWindow(QMainWindow):
         self._live_start_worker.start()
 
     @staticmethod
-    def _prepare_live_models() -> None:
+    def _prepare_live_models() -> bool:
         from modules.face_analyser import get_face_analyser
         from modules.processors.frame.face_swapper import get_face_swapper
 
+        for processor in get_frame_processors_modules(
+            modules.globals.frame_processors
+        ):
+            if not processor.pre_check():
+                return False
         get_face_analyser()
         get_face_swapper()
+        return True
 
     def _on_live_ready(self, capture: VideoCapturer) -> None:
         if self._live_progress is None:
@@ -1121,6 +1146,7 @@ class MainWindow(QMainWindow):
     def _on_live_failed(self, message: str) -> None:
         update_status(message)
         self.btn_live.setEnabled(True)
+        self.btn_start.setEnabled(True)
 
     def closeEvent(self, event):
         # Treat OS-level close as Destroy click

@@ -103,7 +103,12 @@ class LiveStartupWorker(QThread):
                 self.failed.emit(message)
                 return
             self._reporter.preparing_models()
-            self._prepare_models()
+            if self._prepare_models() is False:
+                message = "Failed to prepare live models"
+                capture.release()
+                self._reporter.failed_status(message)
+                self.failed.emit(message)
+                return
             self._reporter.waiting_for_first_frame()
             self.ready.emit(capture)
         except Exception as error:

@@ -26,7 +26,10 @@ except ImportError:
 import modules.globals
 import modules.metadata
 import modules.ui as ui
-from modules.file_task import FileTaskContext
+from modules.file_task import (
+    FileTaskContext,
+    prepare_file_processors,
+)
 from modules.progress import (
     CancellationToken,
     ProgressStage,
@@ -243,6 +246,11 @@ def pre_check() -> bool:
 
 def update_status(message: str, scope: str = 'DLC.CORE') -> None:
     print(f'[{scope}] {message}')
+    from modules.task_runtime import current
+
+    progress_tracker, _ = current()
+    if progress_tracker is not None:
+        progress_tracker.note(message)
     if not modules.globals.headless:
         ui.update_status(message)
 
@@ -270,31 +278,26 @@ def _start_processing(
     import time
     
     start_time = time.time()
-    progress_tracker.start_stage(
-        ProgressStage.PREPARE,
-        message="检查输入并准备模型",
+    frame_processors = get_frame_processors_modules(
+        modules.globals.frame_processors
     )
-    cancel_token.raise_if_cancelled()
-    
-    for frame_processor in get_frame_processors_modules(modules.globals.frame_processors):
-        if not frame_processor.pre_start():
-            return
-        cancel_token.raise_if_cancelled()
-    progress_tracker.complete_stage("输入与模型准备完成")
+    if not prepare_file_processors(
+        tracker=progress_tracker,
+        cancel_token=cancel_token,
+        processors=frame_processors,
+        report_status=update_status,
+    ):
+        return
     update_status('Processing...')
     
-    # process image to image
     if has_image_extension(modules.globals.target_path):
         if modules.globals.nsfw_filter and ui.check_and_ignore_nsfw(modules.globals.target_path, destroy):
             return
-        try:
-            shutil.copy2(
-                modules.globals.target_path,
-                staged_output_path,
-            )
-        except Exception as e:
-            print("Error copying file:", str(e))
-        for frame_processor in get_frame_processors_modules(modules.globals.frame_processors):
+        shutil.copy2(
+            modules.globals.target_path,
+            staged_output_path,
+        )
+        for frame_processor in frame_processors:
             stage = (
                 ProgressStage.ENHANCE
                 if "enhancer" in frame_processor.NAME.lower()
@@ -334,14 +337,14 @@ def _start_processing(
                 message=f"图片处理完成，用时 {elapsed:.2f} 秒",
             )
         else:
-            update_status('Processing to image failed!')
+            message = 'Processing to image failed!'
+            update_status(message)
+            progress_tracker.failed_status(message)
         return
     
-    # process image to videos
     if modules.globals.nsfw_filter and ui.check_and_ignore_nsfw(modules.globals.target_path, destroy):
         return
 
-    # Detect FPS early (needed by both pipelines)
     if modules.globals.keep_fps:
         update_status('Detecting fps...')
         fps = detect_fps(modules.globals.target_path)
@@ -350,9 +353,6 @@ def _start_processing(
 
     video_created = False
 
-    # --- In-memory pipeline (non-map_faces only) ---
-    # Reads frames from FFmpeg pipe, processes in memory, encodes directly.
-    # Eliminates all per-frame PNG disk I/O for a major speed-up.
     if not modules.globals.map_faces:
         update_status(f'Processing video in-memory at {fps} fps...')
         create_temp(modules.globals.target_path)
@@ -371,7 +371,6 @@ def _start_processing(
         if video_created:
             update_status(f'In-memory processing + encoding completed in {processing_time:.2f}s')
 
-    # --- Disk-based fallback (required for map_faces, or if pipe failed) ---
     if not video_created:
         if not modules.globals.map_faces:
             update_status('Falling back to disk-based processing...')
@@ -388,7 +387,7 @@ def _start_processing(
         update_status(f'Processing {total_frames} frames with {modules.globals.execution_threads} threads...')
 
         processing_start = time.time()
-        for frame_processor in get_frame_processors_modules(modules.globals.frame_processors):
+        for frame_processor in frame_processors:
             stage = (
                 ProgressStage.ENHANCE
                 if "enhancer" in frame_processor.NAME.lower()
@@ -433,11 +432,15 @@ def _start_processing(
         progress_tracker.complete_stage("视频编码完成")
 
     if not video_created:
-        update_status('Video encoding failed. No temporary output video was created.')
+        message = (
+            'Video encoding failed. '
+            'No temporary output video was created.'
+        )
+        update_status(message)
+        progress_tracker.failed_status(message)
         clean_temp(modules.globals.target_path)
         return
     
-    # handle audio
     if modules.globals.keep_audio:
         progress_tracker.start_stage(
             ProgressStage.AUDIO,
@@ -471,7 +474,9 @@ def _start_processing(
             message=f"视频处理完成，用时 {total_time:.2f} 秒",
         )
     else:
-        update_status('Processing to video failed!')
+        message = 'Processing to video failed!'
+        update_status(message)
+        progress_tracker.failed_status(message)
 
 
 def destroy(to_quit=True) -> None:
@@ -485,12 +490,6 @@ def run() -> None:
     parse_args()
     if not pre_check():
         return
-    for frame_processor in get_frame_processors_modules(modules.globals.frame_processors):
-        if not frame_processor.pre_check():
-            return
-    # Pre-load face analyser in main thread before GUI starts
-    #from modules.face_analyser import get_face_analyser
-    #get_face_analyser()
     limit_resources()
     if modules.globals.headless:
         start()
