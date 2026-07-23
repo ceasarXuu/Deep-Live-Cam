@@ -1,8 +1,9 @@
 import importlib
+import os
 import sys
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 def _install_import_stubs():
@@ -56,6 +57,24 @@ class Face:
 
 
 class GetOneFaceTests(unittest.TestCase):
+    def test_initialization_uses_project_local_insightface_models(self):
+        face_analyser = _load_face_analyser()
+        analysis_factory = Mock()
+        analysis_factory.return_value = Mock()
+        sys.modules["modules.processors.frame._onnx_enhancer"] = (
+            types.SimpleNamespace(build_provider_config=lambda: ["CPUExecutionProvider"])
+        )
+
+        with patch.object(
+            face_analyser.insightface.app, "FaceAnalysis", analysis_factory
+        ), patch.object(face_analyser, "_optimize_det_model"):
+            face_analyser.get_face_analyser()
+
+        self.assertEqual(
+            analysis_factory.call_args.kwargs.get("root"),
+            os.path.join(os.path.dirname(os.path.dirname(__file__)), "models", "insightface"),
+        )
+
     def test_uses_supplied_detected_faces_without_reanalysing_frame(self):
         face_analyser = _load_face_analyser()
         right = Face(20)

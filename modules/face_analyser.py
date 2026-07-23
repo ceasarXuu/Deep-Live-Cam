@@ -16,6 +16,11 @@ FACE_ANALYSER = None
 FACE_ANALYSER_LOCK = threading.Lock()
 
 DET_SIZE = (640, 640)
+INSIGHTFACE_MODEL_ROOT = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "models",
+    "insightface",
+)
 
 
 def get_face_analyser() -> Any:
@@ -30,8 +35,13 @@ def get_face_analyser() -> Any:
                     build_provider_config,
                 )
                 providers = build_provider_config()
+                print(
+                    f"[DLC.FACE-ANALYSER] model_root={INSIGHTFACE_MODEL_ROOT}",
+                    flush=True,
+                )
                 FACE_ANALYSER = insightface.app.FaceAnalysis(
                     name='buffalo_l',
+                    root=INSIGHTFACE_MODEL_ROOT,
                     providers=providers,
                     allowed_modules=['detection', 'recognition', 'landmark_2d_106']
                 )
