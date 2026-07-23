@@ -80,7 +80,7 @@ def pre_start() -> bool:
     ):
         update_status("Select an image or video for target path.", NAME)
         return False
-    return True
+    return get_face_enhancer() is not None
 
 
 def get_face_enhancer() -> onnxruntime.InferenceSession:

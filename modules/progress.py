@@ -103,7 +103,8 @@ class ProgressPlan:
     def preview(cls, enhancer_enabled: bool = True) -> "ProgressPlan":
         stages = [
             StageSpec(ProgressStage.PREPARE, 0.20),
-            StageSpec(ProgressStage.SWAP, 0.60),
+            StageSpec(ProgressStage.MODEL_PREPARE, 0.20),
+            StageSpec(ProgressStage.SWAP, 0.40),
         ]
         if enhancer_enabled:
             stages.append(StageSpec(ProgressStage.ENHANCE, 0.15))

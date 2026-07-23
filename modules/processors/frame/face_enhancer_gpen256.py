@@ -58,7 +58,7 @@ def pre_start() -> bool:
     if not is_image(modules.globals.target_path) and not is_video(modules.globals.target_path):
         update_status("Select an image or video for target path.", NAME)
         return False
-    return True
+    return get_enhancer() is not None
 
 
 def get_enhancer() -> Any:

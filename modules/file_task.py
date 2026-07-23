@@ -133,8 +133,15 @@ def prepare_file_processors(
     tracker.complete_stage("输入检查完成")
 
     for processor in processors:
+        previous_message = tracker.snapshot.message
         if not processor.pre_check():
-            message = f"{processor.NAME} 模型检查失败"
+            message = (
+                tracker.snapshot.message
+                if tracker.snapshot.message != previous_message
+                else ""
+            ) or (
+                f"{processor.NAME} 模型检查失败"
+            )
             report_status(message)
             tracker.failed_status(message)
             return False
@@ -145,8 +152,13 @@ def prepare_file_processors(
         message="加载并准备模型",
     )
     for processor in processors:
+        previous_message = tracker.snapshot.message
         if not processor.pre_start():
-            message = f"{processor.NAME} 准备失败"
+            message = (
+                tracker.snapshot.message
+                if tracker.snapshot.message != previous_message
+                else ""
+            ) or f"{processor.NAME} 准备失败"
             report_status(message)
             tracker.failed_status(message)
             return False

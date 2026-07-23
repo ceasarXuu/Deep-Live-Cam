@@ -50,6 +50,24 @@ def process_preview_frame(
     progress_tracker.update(1, message="预览素材已准备")
     progress_tracker.complete_stage()
 
+    progress_tracker.start_stage(
+        ProgressStage.MODEL_PREPARE,
+        message="准备预览处理模型",
+    )
+    for processor in processors:
+        cancel_token.raise_if_cancelled()
+        for check_name in ("pre_check", "pre_start"):
+            check = getattr(processor, check_name, None)
+            if check is not None and check() is False:
+                message = (
+                    progress_tracker.snapshot.message
+                    or f"{getattr(processor, 'NAME', 'processor')} "
+                    "准备失败"
+                )
+                progress_tracker.failed_status(message)
+                return None
+    progress_tracker.complete_stage("预览模型准备完成")
+
     current_frame = target_frame
     for processor in processors:
         cancel_token.raise_if_cancelled()

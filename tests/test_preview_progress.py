@@ -17,6 +17,7 @@ class PreviewPlanTests(unittest.TestCase):
             plan.stage_ids,
             (
                 ProgressStage.PREPARE,
+                ProgressStage.MODEL_PREPARE,
                 ProgressStage.SWAP,
                 ProgressStage.VERIFY,
             ),
