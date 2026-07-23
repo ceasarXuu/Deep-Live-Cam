@@ -22,8 +22,11 @@ from modules.processors.frame._onnx_enhancer import (
 
 NAME = "DLC.FACE-ENHANCER-GPEN512"
 INPUT_SIZE = 512
-MODEL_URL = "https://github.com/harisreedhar/Face-Upscalers-ONNX/releases/download/GPEN-BFR/GPEN-BFR-512.onnx"
-MODEL_FILE = "GPEN-BFR-512.onnx"
+MODEL_FILE = "gpen_bfr_512.onnx"
+MODEL_URL = (
+    "https://huggingface.co/facefusion/models-3.0.0/resolve/main/"
+    f"{MODEL_FILE}"
+)
 
 ENHANCER = None
 THREAD_LOCK = threading.Lock()
@@ -38,9 +41,17 @@ def pre_check() -> bool:
     model_path = os.path.join(models_dir, MODEL_FILE)
     if not os.path.exists(model_path):
         update_status(f"Downloading {MODEL_FILE}...", NAME)
-        from modules.utilities import conditional_download
-        conditional_download(models_dir, [MODEL_URL])
-    return True
+        try:
+            from modules.utilities import conditional_download
+            conditional_download(models_dir, [MODEL_URL])
+        except Exception as error:
+            update_status(f"Model download failed: {error}", NAME)
+            print(
+                f"[DLC.MODEL] model={MODEL_FILE} event=download_failed "
+                f"error={error!r}"
+            )
+            return False
+    return os.path.exists(model_path)
 
 
 def pre_start() -> bool:
@@ -55,10 +66,7 @@ def get_enhancer() -> Any:
     with THREAD_LOCK:
         if ENHANCER is None:
             model_path = os.path.join(models_dir, MODEL_FILE)
-            if not os.path.exists(model_path):
-                from modules.utilities import conditional_download
-                conditional_download(models_dir, [MODEL_URL])
-            if not os.path.exists(model_path):
+            if not pre_check():
                 raise FileNotFoundError(f"Model file not found: {model_path}")
             print(f"{NAME}: Loading ONNX model from {model_path}")
             ENHANCER = create_onnx_session(model_path)
@@ -68,11 +76,7 @@ def get_enhancer() -> Any:
 
 
 def enhance_face(temp_frame: Frame, face: Face) -> Frame:
-    try:
-        session = get_enhancer()
-    except Exception as e:
-        print(f"{NAME}: {e}")
-        return temp_frame
+    session = get_enhancer()
     try:
         return enhance_face_onnx(temp_frame, face, session, INPUT_SIZE)
     except Exception as e:

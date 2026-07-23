@@ -15,6 +15,16 @@
 
 环境、Python 包和模型都位于项目所在的数据盘，不依赖系统 Python 的全局包目录。
 
+当前增强模型及校验值：
+
+| 模型 | 大小 | SHA-256 |
+| --- | ---: | --- |
+| `gfpgan-1024.onnx` | 365,875,079 B | `ee8dd6415e388b3a410689d5d9395a2bf50b5973b588421ebfa57bc266f19e24` |
+| `gpen_bfr_256.onnx` | 75,792,988 B | `bad8bf0426873828df2dbf4e3b3d9ababba9da7965b8b72426569486f7ae5c25` |
+| `gpen_bfr_512.onnx` | 284,340,240 B | `d5f066b9068a8b74217f9712e28e875a6144629b108a6f7355acbdb3a2832c54` |
+
+GFPGAN 来自项目维护方的 Hugging Face 模型库；GPEN 来自 FaceFusion 的 `models-3.0.0` 模型库。旧的 `harisreedhar/Face-Upscalers-ONNX` Release 地址已经返回 404，不能继续作为自动下载源。
+
 ## 已确认的 macOS 注意事项
 
 ### 内存限制
