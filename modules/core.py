@@ -183,9 +183,27 @@ def limit_resources() -> None:
             import ctypes
             kernel32 = ctypes.windll.kernel32
             kernel32.SetProcessWorkingSetSize(-1, ctypes.c_size_t(memory), ctypes.c_size_t(memory))
+        elif platform.system().lower() == 'darwin':
+            print(
+                "[DLC.CORE] memory_limit_skipped platform=macOS "
+                "reason=RLIMIT_DATA_limits_sbrk_not_process_memory",
+                flush=True,
+            )
         else:
             import resource
-            resource.setrlimit(resource.RLIMIT_DATA, (memory, memory))
+            _, hard_limit = resource.getrlimit(resource.RLIMIT_DATA)
+            target_limit = memory
+            if hard_limit != resource.RLIM_INFINITY:
+                target_limit = min(memory, hard_limit)
+            if target_limit < memory:
+                update_status(
+                    f"Memory limit capped at {target_limit // 1024 ** 3} GB "
+                    "by the operating system."
+                )
+            resource.setrlimit(
+                resource.RLIMIT_DATA,
+                (target_limit, hard_limit),
+            )
 
 
 def release_resources() -> None:
