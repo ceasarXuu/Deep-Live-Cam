@@ -1079,7 +1079,13 @@ def process_image(source_path: str, target_path: str, output_path: str) -> None:
          # traceback.print_exc()
 
 
-def process_video(source_path: str, temp_frame_paths: List[str]) -> None:
+def process_video(
+    source_path: str,
+    temp_frame_paths: List[str],
+    *,
+    progress_tracker=None,
+    cancel_token=None,
+) -> None:
     """Sets up and calls the frame processing for video."""
     # --- Reset interpolation state before starting video processing ---
     global PREVIOUS_FRAME_RESULT
@@ -1094,7 +1100,11 @@ def process_video(source_path: str, temp_frame_paths: List[str]) -> None:
     # Pass the correct source_path (needed for simple mode in process_frames)
     # The core processing logic handles calling the right frame function (process_frames)
     modules.processors.frame.core.process_video(
-        source_path, temp_frame_paths, process_frames # Pass the newly modified process_frames
+        source_path,
+        temp_frame_paths,
+        process_frames,
+        progress_tracker=progress_tracker,
+        cancel_token=cancel_token,
     )
 
 # ==========================

@@ -1,5 +1,18 @@
 import inspect
+import os
+import tempfile
+import types
 import unittest
+from unittest.mock import patch
+
+from modules.progress import (
+    CancellationToken,
+    ProgressPlan,
+    ProgressStage,
+    ProgressTracker,
+    TaskCancelled,
+    TaskState,
+)
 
 
 class CoreProgressContractTests(unittest.TestCase):
@@ -10,6 +23,93 @@ class CoreProgressContractTests(unittest.TestCase):
 
         self.assertIsNone(parameters["progress_tracker"].default)
         self.assertIsNone(parameters["cancel_token"].default)
+
+    def test_image_flow_reports_real_stages_and_success_output(self):
+        from modules import core
+
+        stages = []
+        processor = types.SimpleNamespace(
+            NAME="FACE-SWAPPER",
+            pre_start=lambda: True,
+            process_image=lambda *_args: None,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = os.path.join(directory, "source.png")
+            target_path = os.path.join(directory, "target.png")
+            output_path = os.path.join(directory, "output.png")
+            for path in (source_path, target_path):
+                with open(path, "wb") as file:
+                    file.write(b"image")
+            tracker = ProgressTracker(
+                ProgressPlan.image(enhancer_enabled=False),
+                publish=lambda snapshot: stages.append(snapshot.stage),
+            )
+
+            with patch.multiple(
+                core.modules.globals,
+                source_path=source_path,
+                target_path=target_path,
+                output_path=output_path,
+                frame_processors=["face_swapper"],
+                nsfw_filter=False,
+            ), patch.object(
+                core,
+                "get_frame_processors_modules",
+                return_value=[processor],
+            ):
+                core.start(tracker, CancellationToken())
+
+        self.assertIn(ProgressStage.PREPARE, stages)
+        self.assertIn(ProgressStage.SWAP, stages)
+        self.assertIn(ProgressStage.VERIFY, stages)
+        self.assertEqual(tracker.snapshot.state, TaskState.SUCCEEDED)
+        self.assertEqual(tracker.snapshot.output_path, output_path)
+
+    def test_video_cancellation_does_not_enter_disk_fallback_or_commit(self):
+        from modules import core
+
+        processor = types.SimpleNamespace(
+            NAME="FACE-SWAPPER",
+            pre_start=lambda: True,
+        )
+        tracker = ProgressTracker(
+            ProgressPlan.video(
+                enhancer_enabled=False,
+                audio_enabled=False,
+            )
+        )
+        token = CancellationToken()
+
+        with patch.multiple(
+            core.modules.globals,
+            source_path="/tmp/source.png",
+            target_path="/tmp/target.mp4",
+            output_path="/tmp/output.mp4",
+            frame_processors=["face_swapper"],
+            nsfw_filter=False,
+            keep_fps=False,
+            keep_audio=False,
+            map_faces=False,
+        ), patch.object(
+            core,
+            "get_frame_processors_modules",
+            return_value=[processor],
+        ), patch.object(
+            core,
+            "process_video_in_memory",
+            side_effect=TaskCancelled,
+        ), patch.object(
+            core,
+            "extract_frames",
+        ) as extract_frames, patch.object(
+            core,
+            "move_temp",
+        ) as move_temp:
+            core.start(tracker, token)
+
+        self.assertEqual(tracker.snapshot.state, TaskState.CANCELLED)
+        extract_frames.assert_not_called()
+        move_temp.assert_not_called()
 
 
 if __name__ == "__main__":

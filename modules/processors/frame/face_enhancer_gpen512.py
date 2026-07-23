@@ -126,5 +126,17 @@ def process_image(source_path: str | None, target_path: str, output_path: str) -
     print(f"{NAME}: Enhanced image saved to {output_path}")
 
 
-def process_video(source_path: str | None, temp_frame_paths: List[str]) -> None:
-    modules.processors.frame.core.process_video(source_path, temp_frame_paths, process_frames)
+def process_video(
+    source_path: str | None,
+    temp_frame_paths: List[str],
+    *,
+    progress_tracker=None,
+    cancel_token=None,
+) -> None:
+    modules.processors.frame.core.process_video(
+        source_path,
+        temp_frame_paths,
+        process_frames,
+        progress_tracker=progress_tracker,
+        cancel_token=cancel_token,
+    )

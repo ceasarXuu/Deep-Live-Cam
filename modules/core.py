@@ -26,7 +26,13 @@ except ImportError:
 import modules.globals
 import modules.metadata
 import modules.ui as ui
-from modules.progress import CancellationToken, ProgressTracker
+from modules.progress import (
+    CancellationToken,
+    ProgressPlan,
+    ProgressStage,
+    ProgressTracker,
+    TaskCancelled,
+)
 from modules.processors.frame.core import get_frame_processors_modules, process_video_in_memory
 from modules.utilities import has_image_extension, is_image, is_video, detect_fps, create_video, extract_frames, get_temp_frame_paths, restore_audio, create_temp, move_temp, clean_temp, normalize_output_path
 
@@ -231,14 +237,49 @@ def start(
     progress_tracker: ProgressTracker | None = None,
     cancel_token: CancellationToken | None = None,
 ) -> None:
+    enhancer_enabled = any(
+        name.startswith("face_enhancer")
+        for name in modules.globals.frame_processors
+    )
+    if progress_tracker is None:
+        if has_image_extension(modules.globals.target_path or ""):
+            plan = ProgressPlan.image(enhancer_enabled=enhancer_enabled)
+        else:
+            plan = ProgressPlan.video(
+                enhancer_enabled=enhancer_enabled,
+                audio_enabled=modules.globals.keep_audio,
+            )
+        progress_tracker = ProgressTracker(plan)
+    cancel_token = cancel_token or CancellationToken()
+
+    try:
+        _start_processing(progress_tracker, cancel_token)
+    except TaskCancelled:
+        progress_tracker.cancelled("处理已安全取消")
+    except Exception as error:
+        progress_tracker.failed(error)
+        raise
+
+
+def _start_processing(
+    progress_tracker: ProgressTracker,
+    cancel_token: CancellationToken,
+) -> None:
     """Start processing with performance monitoring."""
     import time
     
     start_time = time.time()
+    progress_tracker.start_stage(
+        ProgressStage.PREPARE,
+        message="检查输入并准备模型",
+    )
+    cancel_token.raise_if_cancelled()
     
     for frame_processor in get_frame_processors_modules(modules.globals.frame_processors):
         if not frame_processor.pre_start():
             return
+        cancel_token.raise_if_cancelled()
+    progress_tracker.complete_stage("输入与模型准备完成")
     update_status('Processing...')
     
     # process image to image
@@ -250,12 +291,35 @@ def start(
         except Exception as e:
             print("Error copying file:", str(e))
         for frame_processor in get_frame_processors_modules(modules.globals.frame_processors):
+            stage = (
+                ProgressStage.ENHANCE
+                if "enhancer" in frame_processor.NAME.lower()
+                else ProgressStage.SWAP
+            )
+            progress_tracker.start_stage(
+                stage,
+                message=f"运行 {frame_processor.NAME}",
+            )
+            cancel_token.raise_if_cancelled()
             update_status('Progressing...', frame_processor.NAME)
             frame_processor.process_image(modules.globals.source_path, modules.globals.output_path, modules.globals.output_path)
+            cancel_token.raise_if_cancelled()
+            progress_tracker.complete_stage(
+                f"{frame_processor.NAME} 已完成"
+            )
             release_resources()
-        if is_image(modules.globals.target_path):
+        progress_tracker.start_stage(
+            ProgressStage.VERIFY,
+            message="校验图片输出",
+        )
+        if is_image(modules.globals.output_path):
             elapsed = time.time() - start_time
             update_status(f'Processing to image succeed! (Time: {elapsed:.2f}s)')
+            progress_tracker.complete_stage("图片输出校验通过")
+            progress_tracker.succeeded(
+                output_path=modules.globals.output_path,
+                message=f"图片处理完成，用时 {elapsed:.2f} 秒",
+            )
         else:
             update_status('Processing to image failed!')
         return
@@ -285,6 +349,8 @@ def start(
             modules.globals.source_path,
             modules.globals.target_path,
             fps,
+            progress_tracker=progress_tracker,
+            cancel_token=cancel_token,
         )
         processing_time = time.time() - processing_start
         release_resources()
@@ -310,19 +376,48 @@ def start(
 
         processing_start = time.time()
         for frame_processor in get_frame_processors_modules(modules.globals.frame_processors):
+            stage = (
+                ProgressStage.ENHANCE
+                if "enhancer" in frame_processor.NAME.lower()
+                else ProgressStage.SWAP
+            )
+            progress_tracker.start_stage(
+                stage,
+                total=total_frames,
+                unit="帧",
+                message=f"运行 {frame_processor.NAME}",
+            )
+            cancel_token.raise_if_cancelled()
             update_status('Progressing...', frame_processor.NAME)
-            frame_processor.process_video(modules.globals.source_path, temp_frame_paths)
+            frame_processor.process_video(
+                modules.globals.source_path,
+                temp_frame_paths,
+                progress_tracker=progress_tracker,
+                cancel_token=cancel_token,
+            )
+            cancel_token.raise_if_cancelled()
             release_resources()
         processing_time = time.time() - processing_start
         fps_processing = total_frames / processing_time if processing_time > 0 else 0
         update_status(f'Frame processing completed in {processing_time:.2f}s ({fps_processing:.2f} fps)')
 
         encoding_start = time.time()
+        progress_tracker.start_stage(
+            ProgressStage.ENCODE,
+            message="编码视频",
+        )
         update_status(f'Creating video with {fps} fps...')
         video_created = create_video(modules.globals.target_path, fps)
         encoding_time = time.time() - encoding_start
         if video_created:
+            progress_tracker.complete_stage("视频编码完成")
             update_status(f'Video encoding completed in {encoding_time:.2f}s')
+    else:
+        progress_tracker.start_stage(
+            ProgressStage.ENCODE,
+            message="确认内存流水线编码结果",
+        )
+        progress_tracker.complete_stage("视频编码完成")
 
     if not video_created:
         update_status('Video encoding failed. No temporary output video was created.')
@@ -331,11 +426,16 @@ def start(
     
     # handle audio
     if modules.globals.keep_audio:
+        progress_tracker.start_stage(
+            ProgressStage.AUDIO,
+            message="恢复原视频音频",
+        )
         if modules.globals.keep_fps:
             update_status('Restoring audio...')
         else:
             update_status('Restoring audio might cause issues as fps are not kept...')
         restore_audio(modules.globals.target_path, modules.globals.output_path)
+        progress_tracker.complete_stage("音频处理完成")
     else:
         move_temp(modules.globals.target_path, modules.globals.output_path)
     
@@ -343,8 +443,17 @@ def start(
     clean_temp(modules.globals.target_path)
     
     total_time = time.time() - start_time
+    progress_tracker.start_stage(
+        ProgressStage.VERIFY,
+        message="校验视频输出",
+    )
     if is_video(modules.globals.target_path) and modules.globals.output_path and os.path.isfile(modules.globals.output_path):
         update_status(f'Video processing succeeded! Total time: {total_time:.2f}s')
+        progress_tracker.complete_stage("视频输出校验通过")
+        progress_tracker.succeeded(
+            output_path=modules.globals.output_path,
+            message=f"视频处理完成，用时 {total_time:.2f} 秒",
+        )
     else:
         update_status('Processing to video failed!')
 

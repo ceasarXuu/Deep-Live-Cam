@@ -12,6 +12,15 @@ from tqdm import tqdm
 import modules
 import modules.globals
 from modules.face_analyser import get_one_face
+from modules.progress import (
+    CancellationToken,
+    ProgressStage,
+    ProgressTracker,
+)
+from modules.processors.frame.progress import (
+    TaskProgressSink,
+    process_frame_batch,
+)
 
 FRAME_PROCESSORS_MODULES: List[ModuleType] = []
 FRAME_PROCESSORS_INTERFACE = [
@@ -81,7 +90,13 @@ def set_frame_processors_modules_from_ui(frame_processors: List[str]) -> None:
             except Exception as e:
                  print(f"Warning: Error removing frame processor {frame_processor}: {e}")
 
-def multi_process_frame(source_path: str, temp_frame_paths: List[str], process_frames: Callable[[str, List[str], Any], None], progress: Any = None) -> None:
+def multi_process_frame(
+    source_path: str,
+    temp_frame_paths: List[str],
+    process_frames: Callable[[str, List[str], Any], None],
+    progress: Any = None,
+    cancel_token: CancellationToken | None = None,
+) -> None:
     """Process frames in parallel with optimized batching and memory management."""
     max_workers = modules.globals.execution_threads
     
@@ -96,7 +111,16 @@ def multi_process_frame(source_path: str, temp_frame_paths: List[str], process_f
             futures = []
             
             for path in batch:
-                future = executor.submit(process_frames, source_path, [path], progress)
+                if cancel_token is not None:
+                    cancel_token.raise_if_cancelled()
+                future = executor.submit(
+                    process_frame_batch,
+                    source_path,
+                    [path],
+                    process_frames,
+                    progress,
+                    cancel_token,
+                )
                 futures.append(future)
             
             # Wait for batch to complete before starting next batch
@@ -107,15 +131,49 @@ def multi_process_frame(source_path: str, temp_frame_paths: List[str], process_f
                     print(f"Error processing frame: {e}")
 
 
-def process_video(source_path: str, frame_paths: list[str], process_frames: Callable[[str, List[str], Any], None]) -> None:
+def process_video(
+    source_path: str,
+    frame_paths: list[str],
+    process_frames: Callable[[str, List[str], Any], None],
+    *,
+    progress_tracker: ProgressTracker | None = None,
+    cancel_token: CancellationToken | None = None,
+) -> None:
     progress_bar_format = '{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}, {rate_fmt}{postfix}]'
     total = len(frame_paths)
+    if progress_tracker is not None:
+        progress_tracker.start_stage(
+            ProgressStage.SWAP,
+            total=total,
+            unit="帧",
+            message="逐帧处理视频",
+        )
     with tqdm(total=total, desc='Processing', unit='frame', dynamic_ncols=True, bar_format=progress_bar_format) as progress:
         progress.set_postfix({'execution_providers': modules.globals.execution_providers, 'execution_threads': modules.globals.execution_threads, 'max_memory': modules.globals.max_memory})
-        multi_process_frame(source_path, frame_paths, process_frames, progress)
+        task_progress = TaskProgressSink(
+            progress,
+            progress_tracker,
+            cancel_token,
+        )
+        multi_process_frame(
+            source_path,
+            frame_paths,
+            process_frames,
+            task_progress,
+            cancel_token,
+        )
+    if progress_tracker is not None:
+        progress_tracker.complete_stage("帧处理完成")
 
 
-def process_video_in_memory(source_path: str, target_path: str, fps: float) -> bool:
+def process_video_in_memory(
+    source_path: str,
+    target_path: str,
+    fps: float,
+    *,
+    progress_tracker: ProgressTracker | None = None,
+    cancel_token: CancellationToken | None = None,
+) -> bool:
     """Process video frames in-memory using FFmpeg pipes, eliminating disk I/O.
 
     Reads raw frames from the source video via an FFmpeg decoder pipe, runs each
@@ -162,6 +220,13 @@ def process_video_in_memory(source_path: str, target_path: str, fps: float) -> b
 
     total_frames = estimate_frame_count(target_path, fps)
     frame_size = width * height * 3
+    if progress_tracker is not None:
+        progress_tracker.start_stage(
+            ProgressStage.SWAP,
+            total=total_frames,
+            unit="帧",
+            message="逐帧换脸与增强",
+        )
 
     # --- Build encoder arguments ---
     encoder = modules.globals.video_encoder
@@ -244,8 +309,11 @@ def process_video_in_memory(source_path: str, target_path: str, fps: float) -> b
             source_face, frame_processors,
             width, height, frame_size, total_frames,
             enc, enc_opts,
+            progress_tracker, cancel_token,
         )
         if success:
+            if progress_tracker is not None:
+                progress_tracker.complete_stage("帧处理完成")
             return True
 
         if attempt == 0 and is_hw_encoder:
@@ -267,6 +335,8 @@ def _run_pipe_pipeline(
     total_frames: int,
     encoder: str,
     encoder_options: List[str],
+    progress_tracker: ProgressTracker | None = None,
+    cancel_token: CancellationToken | None = None,
 ) -> bool:
     """Run the FFmpeg-pipe read → process → encode pipeline once."""
 
@@ -320,6 +390,7 @@ def _run_pipe_pipeline(
         return False
 
     processed_count = 0
+    detect_executor = None
     bar_fmt = ('{l_bar}{bar}| {n_fmt}/{total_fmt} '
                '[{elapsed}<{remaining}, {rate_fmt}{postfix}]')
 
@@ -341,6 +412,8 @@ def _run_pipe_pipeline(
             use_pipeline = not modules.globals.many_faces
 
             while True:
+                if cancel_token is not None:
+                    cancel_token.raise_if_cancelled()
                 raw = reader.stdout.read(frame_size)
                 if len(raw) != frame_size:
                     break
@@ -376,6 +449,8 @@ def _run_pipe_pipeline(
                 writer.stdin.write(frame.tobytes())
                 processed_count += 1
                 progress.update(1)
+                if progress_tracker is not None:
+                    progress_tracker.update(processed_count)
 
             detect_executor.shutdown(wait=True)
 
@@ -399,6 +474,8 @@ def _run_pipe_pipeline(
         print(f"[DLC.CORE] In-memory processing error: {e}")
         return False
     finally:
+        if detect_executor is not None:
+            detect_executor.shutdown(wait=True, cancel_futures=True)
         for proc in (reader, writer):
             if proc:
                 try:
