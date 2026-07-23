@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import webbrowser
 from typing import Callable, List, Optional, Tuple
 
@@ -294,6 +295,14 @@ def render_video_preview(
         capture.release()
 
 
+def _read_preview_frame(target_path: str, frame_number: int = 0):
+    if is_image(target_path):
+        return imread_unicode(target_path)
+    if is_video(target_path):
+        return get_video_frame(target_path, frame_number)
+    return None
+
+
 # ─── persistence ─────────────────────────────────────────────────────────
 
 
@@ -457,12 +466,33 @@ class _Switch(QWidget):
         self._checkbox.setChecked(value)
 
 
+class _StartWorker(QThread):
+    """Runs file processing without blocking the Qt event loop."""
+
+    failed = Signal(str)
+
+    def __init__(self, start_cb: Callable[[], None]):
+        super().__init__()
+        self._start_cb = start_cb
+
+    def run(self) -> None:
+        print("[DLC.UI] processing_worker event=start")
+        try:
+            self._start_cb()
+        except Exception as error:
+            traceback.print_exc()
+            self.failed.emit(str(error))
+        finally:
+            print("[DLC.UI] processing_worker event=finish")
+
+
 class MainWindow(QMainWindow):
     def __init__(self, start_cb: Callable, destroy_cb: Callable):
         super().__init__()
         load_switch_states()
         self._start_cb = start_cb
         self._destroy_cb = destroy_cb
+        self._start_worker: Optional[_StartWorker] = None
 
         self.setWindowTitle(
             f"{modules.metadata.name} {modules.metadata.version} {modules.metadata.edition}"
@@ -895,7 +925,24 @@ class MainWindow(QMainWindow):
         if path:
             modules.globals.output_path = path
             _RECENT_OUTPUT_DIR = os.path.dirname(path)
-            self._start_cb()
+            self._begin_processing()
+
+    def _begin_processing(self) -> None:
+        if self._start_worker is not None and self._start_worker.isRunning():
+            update_status("Processing is already running")
+            return
+        self.btn_start.setEnabled(False)
+        self._start_worker = _StartWorker(self._start_cb)
+        self._start_worker.failed.connect(self._on_start_failed)
+        self._start_worker.finished.connect(self._on_start_finished)
+        self._start_worker.start()
+
+    def _on_start_failed(self, message: str) -> None:
+        update_status(f"Processing failed: {message}")
+
+    def _on_start_finished(self) -> None:
+        self.btn_start.setEnabled(True)
+        self._start_worker = None
 
     def _on_toggle_preview(self) -> None:
         if _PREVIEW is None:
@@ -979,7 +1026,16 @@ class PreviewWindow(QWidget):
         if not (modules.globals.source_path and modules.globals.target_path):
             return
         update_status("Processing...")
-        temp_frame = get_video_frame(modules.globals.target_path, frame_number)
+        temp_frame = _read_preview_frame(
+            modules.globals.target_path, frame_number
+        )
+        if temp_frame is None:
+            print(
+                "[DLC.UI] preview_frame_unavailable "
+                f"path={modules.globals.target_path!r} frame={frame_number}"
+            )
+            update_status("Unable to read target media")
+            return
         if modules.globals.nsfw_filter and check_and_ignore_nsfw(temp_frame):
             return
         from modules.processors.frame.core import get_frame_processors_modules as _gfpm
