@@ -1040,6 +1040,18 @@ def process_image(source_path: str, target_path: str, output_path: str) -> bool:
     result = None
     try:
         if use_v2:
+            if not modules.globals.source_target_map:
+                update_status(
+                    "Error: Face mapping is empty.",
+                    NAME,
+                )
+                return False
+            if not get_many_faces(target_frame):
+                update_status(
+                    f"Error: No face found in target image: {target_path}",
+                    NAME,
+                )
+                return False
             if getattr(modules.globals, "many_faces", False):
                  update_status("Processing image with 'map_faces' and 'many_faces'. Using pre-analysis map.", NAME)
             # V2 processes based on global maps, doesn't need source_path here directly

@@ -45,6 +45,34 @@ class CoreProgressContractTests(unittest.TestCase):
         self.assertFalse(result)
         write.assert_not_called()
 
+    def test_face_swapper_map_mode_rejects_target_without_face(self):
+        from modules.processors.frame import face_swapper
+
+        with patch.object(
+            face_swapper,
+            "imread_unicode",
+            return_value=object(),
+        ), patch.object(
+            face_swapper,
+            "get_many_faces",
+            return_value=[],
+        ), patch.object(
+            face_swapper,
+            "imwrite_unicode",
+        ) as write, patch.multiple(
+            face_swapper.modules.globals,
+            map_faces=True,
+            source_target_map=[{"source": object()}],
+        ):
+            result = face_swapper.process_image(
+                "/tmp/source.png",
+                "/tmp/target.png",
+                "/tmp/output.png",
+            )
+
+        self.assertFalse(result)
+        write.assert_not_called()
+
     def test_start_accepts_optional_progress_context(self):
         from modules import core
 

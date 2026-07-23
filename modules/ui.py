@@ -85,6 +85,7 @@ from modules.processors.frame.core import get_frame_processors_modules
 from modules.task_request import FileTaskRequest
 from modules.task_runtime import activate as activate_task_runtime
 from modules.utilities import (
+    cleanup_task_artifacts,
     has_image_extension,
     is_image,
     is_video,
@@ -541,6 +542,7 @@ class MainWindow(QMainWindow):
         self._start_worker: Optional[_StartWorker] = None
         self._preview_worker: Optional[PreviewWorker] = None
         self._map_worker: Optional[PreviewWorker] = None
+        self._map_target_path: Optional[str] = None
         self._pending_preview_frame: Optional[int] = None
         self._active_task_id: Optional[str] = None
         self._live_start_worker: Optional[LiveStartupWorker] = None
@@ -1007,6 +1009,7 @@ class MainWindow(QMainWindow):
         self._active_task_id = (
             self._map_worker.progress_tracker.snapshot.task_id
         )
+        self._map_target_path = modules.globals.target_path
         self._map_worker.progressChanged.connect(
             self._on_progress_changed
         )
@@ -1019,7 +1022,20 @@ class MainWindow(QMainWindow):
         _open_mapper_dialog(self._start_cb, mappings)
 
     def _on_map_analysis_finished(self) -> None:
+        worker = self._map_worker
+        if (
+            worker is not None
+            and worker.progress_tracker.snapshot.state
+            in {TaskState.CANCELLED, TaskState.FAILED}
+            and self._map_target_path
+        ):
+            cleanup_task_artifacts(
+                self._map_target_path,
+                "",
+                worker.progress_tracker.snapshot.task_id,
+            )
         self._map_worker = None
+        self._map_target_path = None
         if _MAPPER is None or not _MAPPER.isVisible():
             self._set_file_controls_enabled(True)
 

@@ -8,11 +8,104 @@ from modules.progress import (
     CancellationToken,
     ProgressPlan,
     ProgressTracker,
+    TaskCancelled,
     TaskState,
 )
 
 
 class StagedOutputTests(unittest.TestCase):
+    def test_failed_mapped_task_preserves_frames_for_retry(self):
+        from modules import core
+        from modules.file_task import FileTaskContext
+        from modules.task_request import FileTaskRequest
+
+        with tempfile.TemporaryDirectory() as directory:
+            frame_directory = os.path.join(
+                directory,
+                "temp",
+                "clip-mapping-task",
+            )
+            os.makedirs(frame_directory)
+            frame_path = os.path.join(frame_directory, "0001.png")
+            with open(frame_path, "wb") as frame:
+                frame.write(b"frame")
+            with patch.multiple(
+                core.modules.globals,
+                source_path="/tmp/source.png",
+                target_path=os.path.join(directory, "clip.mp4"),
+                output_path=os.path.join(directory, "output.mp4"),
+                frame_processors=["face_swapper"],
+                map_faces=True,
+                keep_frames=False,
+                source_target_map=[
+                    {
+                        "target_faces_in_frame": [
+                            {"location": frame_path}
+                        ]
+                    }
+                ],
+            ):
+                request = FileTaskRequest.capture()
+            tracker = ProgressTracker(ProgressPlan.video(False, False))
+            context = FileTaskContext.create(
+                request=request,
+                tracker=tracker,
+                cancel_token=CancellationToken(),
+            )
+
+            context.execute(
+                lambda active_tracker, _token, _staged: (
+                    active_tracker.failed_status("processor failed")
+                )
+            )
+
+            self.assertTrue(os.path.isfile(frame_path))
+
+    def test_cancelled_mapped_task_removes_owned_frames(self):
+        from modules import core
+        from modules.file_task import FileTaskContext
+        from modules.task_request import FileTaskRequest
+
+        with tempfile.TemporaryDirectory() as directory:
+            frame_directory = os.path.join(
+                directory,
+                "temp",
+                "clip-mapping-task",
+            )
+            os.makedirs(frame_directory)
+            frame_path = os.path.join(frame_directory, "0001.png")
+            with open(frame_path, "wb") as frame:
+                frame.write(b"frame")
+            with patch.multiple(
+                core.modules.globals,
+                source_path="/tmp/source.png",
+                target_path=os.path.join(directory, "clip.mp4"),
+                output_path=os.path.join(directory, "output.mp4"),
+                frame_processors=["face_swapper"],
+                map_faces=True,
+                keep_frames=False,
+                source_target_map=[
+                    {
+                        "target_faces_in_frame": [
+                            {"location": frame_path}
+                        ]
+                    }
+                ],
+            ):
+                request = FileTaskRequest.capture()
+            tracker = ProgressTracker(ProgressPlan.video(False, False))
+            context = FileTaskContext.create(
+                request=request,
+                tracker=tracker,
+                cancel_token=CancellationToken(),
+            )
+
+            context.execute(
+                lambda *_args: (_ for _ in ()).throw(TaskCancelled())
+            )
+
+            self.assertFalse(os.path.exists(frame_directory))
+
     def test_map_faces_uses_mapping_task_directory_for_encoding(self):
         from modules import core, task_runtime, utilities
 

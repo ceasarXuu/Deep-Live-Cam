@@ -89,12 +89,12 @@ class FileTaskContext:
                         self.staged_output_path,
                     )
             if self.tracker.snapshot.state.value == "failed":
-                self._cleanup()
+                self._cleanup(preserve_mapped_frames=True)
         except TaskCancelled:
             self._cleanup()
             self.tracker.cancelled("处理已安全取消")
         except Exception as error:
-            self._cleanup()
+            self._cleanup(preserve_mapped_frames=True)
             self.tracker.failed(error)
             raise
         finally:
@@ -106,7 +106,11 @@ class FileTaskContext:
                 flush=True,
             )
 
-    def _cleanup(self) -> None:
+    def _cleanup(
+        self,
+        *,
+        preserve_mapped_frames: bool = False,
+    ) -> None:
         print(
             "[DLC.TASK] "
             f"event=cleanup task_id={self.tracker.snapshot.task_id} "
@@ -118,7 +122,11 @@ class FileTaskContext:
             self.staged_output_path,
             self.tracker.snapshot.task_id,
         )
-        if self.request.map_faces and not self.request.keep_frames:
+        if (
+            self.request.map_faces
+            and not self.request.keep_frames
+            and not preserve_mapped_frames
+        ):
             cleanup_mapped_frame_artifacts(
                 list(self.request.mapped_frame_paths)
             )

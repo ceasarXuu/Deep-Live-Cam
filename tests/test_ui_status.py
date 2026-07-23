@@ -1,12 +1,14 @@
 import tempfile
 import types
 import unittest
+import os
 from unittest.mock import Mock, patch
 
 from modules.progress import (
     ProgressPlan,
     ProgressSnapshot,
     ProgressStage,
+    ProgressTracker,
     TaskState,
 )
 
@@ -120,6 +122,39 @@ class PreviewFrameTests(unittest.TestCase):
 
 
 class StartProcessingTests(unittest.TestCase):
+    def test_cancelled_mapping_worker_cleans_its_task_directory(self):
+        from modules import ui
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = os.path.join(directory, "clip.mp4")
+            tracker = ProgressTracker(
+                ProgressPlan.mapping(),
+                task_id="mapping-task",
+            )
+            tracker.cancelled("cancelled")
+            task_directory = os.path.join(
+                directory,
+                "temp",
+                "clip-mapping-task",
+            )
+            os.makedirs(task_directory)
+            with open(
+                os.path.join(task_directory, "0001.png"),
+                "wb",
+            ) as frame:
+                frame.write(b"frame")
+            worker = Mock()
+            worker.progress_tracker = tracker
+            window = types.SimpleNamespace(
+                _map_worker=worker,
+                _map_target_path=target,
+                _set_file_controls_enabled=Mock(),
+            )
+
+            with patch.object(ui, "_MAPPER", None):
+                ui.MainWindow._on_map_analysis_finished(window)
+
+            self.assertFalse(os.path.exists(task_directory))
     def test_map_faces_start_uses_background_analysis_entry(self):
         from modules import ui
 
