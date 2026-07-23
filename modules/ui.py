@@ -1385,6 +1385,12 @@ class MainWindow(QMainWindow):
                 "应用关闭，等待当前步骤安全停止"
             )
             worker.wait()
+        if self._map_worker is not None and self._map_target_path:
+            cleanup_task_artifacts(
+                self._map_target_path,
+                "",
+                self._map_worker.progress_tracker.snapshot.task_id,
+            )
         if _WEBCAM_PREVIEW is not None:
             _WEBCAM_PREVIEW.close()
         self._destroy_cb()

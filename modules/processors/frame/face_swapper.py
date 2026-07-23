@@ -1046,6 +1046,26 @@ def process_image(source_path: str, target_path: str, output_path: str) -> bool:
                     NAME,
                 )
                 return False
+            if modules.globals.many_faces:
+                usable_mapping = (
+                    default_source_face() is not None
+                    and any(
+                        mapping.get("target", {}).get("face")
+                        for mapping in modules.globals.source_target_map
+                    )
+                )
+            else:
+                usable_mapping = any(
+                    mapping.get("source", {}).get("face")
+                    and mapping.get("target", {}).get("face")
+                    for mapping in modules.globals.source_target_map
+                )
+            if not usable_mapping:
+                update_status(
+                    "Error: Face mapping has no usable source/target pair.",
+                    NAME,
+                )
+                return False
             if not get_many_faces(target_frame):
                 update_status(
                     f"Error: No face found in target image: {target_path}",

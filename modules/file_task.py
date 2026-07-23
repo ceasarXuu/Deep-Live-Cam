@@ -88,6 +88,14 @@ class FileTaskContext:
                         self.cancel_token,
                         self.staged_output_path,
                     )
+            if (
+                self.tracker.snapshot.state.value == "succeeded"
+                and self.request.map_faces
+                and not self.request.keep_frames
+            ):
+                cleanup_mapped_frame_artifacts(
+                    list(self.request.mapped_frame_paths)
+                )
             if self.tracker.snapshot.state.value == "failed":
                 self._cleanup(preserve_mapped_frames=True)
         except TaskCancelled:

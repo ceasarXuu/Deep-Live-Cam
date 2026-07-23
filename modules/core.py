@@ -26,9 +26,7 @@ import modules.metadata
 import modules.ui as ui
 from modules import imread_unicode
 from modules.file_task import (
-    FileTaskContext,
-    finalize_file_output,
-    prepare_file_processors,
+    FileTaskContext, finalize_file_output, prepare_file_processors
 )
 from modules.progress import (
     CancellationToken,
@@ -36,6 +34,7 @@ from modules.progress import (
     ProgressTracker,
 )
 from modules.task_request import FileTaskRequest
+from modules.mapped_assets import prepare_active_mapped_frames
 from modules.processors.frame.core import get_frame_processors_modules, process_video_in_memory
 from modules.utilities import (
     clean_temp,
@@ -55,6 +54,7 @@ if HAS_TORCH and 'ROCMExecutionProvider' in modules.globals.execution_providers:
 warnings.filterwarnings('ignore', category=FutureWarning, module='insightface')
 if HAS_TORCH:
     warnings.filterwarnings('ignore', category=UserWarning, module='torchvision')
+
 def parse_args() -> None:
     signal.signal(signal.SIGINT, lambda signal_number, frame: destroy())
     program = argparse.ArgumentParser()
@@ -378,8 +378,9 @@ def _start_processing(
         extraction_time = time.time() - extraction_start
 
         temp_frame_paths = (
-            list(task_request.mapped_frame_paths)
-            if task_request.map_faces
+            prepare_active_mapped_frames(
+                task_request, progress_tracker.snapshot.task_id
+            ) if task_request.map_faces
             else get_temp_frame_paths(modules.globals.target_path)
         )
         total_frames = len(temp_frame_paths)
@@ -437,7 +438,6 @@ def _start_processing(
         )
         update_status(message)
         progress_tracker.failed_status(message)
-        clean_temp(modules.globals.target_path)
         return
     
     if modules.globals.keep_audio:

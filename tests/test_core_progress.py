@@ -73,6 +73,40 @@ class CoreProgressContractTests(unittest.TestCase):
         self.assertFalse(result)
         write.assert_not_called()
 
+    def test_face_swapper_map_mode_rejects_invalid_nonempty_mapping(self):
+        from modules.processors.frame import face_swapper
+
+        with patch.object(
+            face_swapper,
+            "imread_unicode",
+            return_value=object(),
+        ), patch.object(
+            face_swapper,
+            "get_many_faces",
+            return_value=[object()],
+        ), patch.object(
+            face_swapper,
+            "imwrite_unicode",
+        ) as write, patch.object(
+            face_swapper,
+            "process_frame_v2",
+            return_value=object(),
+        ) as process, patch.multiple(
+            face_swapper.modules.globals,
+            map_faces=True,
+            many_faces=False,
+            source_target_map=[{"id": 0}],
+        ):
+            result = face_swapper.process_image(
+                "/tmp/source.png",
+                "/tmp/target.png",
+                "/tmp/output.png",
+            )
+
+        self.assertFalse(result)
+        write.assert_not_called()
+        process.assert_not_called()
+
     def test_start_accepts_optional_progress_context(self):
         from modules import core
 
